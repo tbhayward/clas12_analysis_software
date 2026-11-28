@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compare D2, carbon, and ND3 beam-spin ratios before exclusivity selection."""
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 import json
 from pathlib import Path
 
@@ -200,16 +201,34 @@ def render_runs(output, runs):
     plt.close(fig)
 
 
+def scan_file(name, path, tree_name, metadata):
+    import uproot
+
+    hist = book()
+    records = {}
+    run_histograms = {}
+    print(f'Scanning {name}', flush=True)
+    entries = 0
+    with uproot.open(path) as root:
+        for arrays in root[tree_name].iterate(BRANCHES, library='np', step_size='100 MB'):
+            entries += accumulate(hist, arrays, records, name, metadata, run_histograms)
+    run_results = [dict(run=run, **fit_histogram(h)) for run, h in sorted(run_histograms.items())]
+    print(f'{name}: {entries:,} combinations before exclusivity cuts', flush=True)
+    return hist, run_results, dict(path=str(path), combinations=entries)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--source', type=Path, help='Completed analysis holding the selected-file provenance')
     p.add_argument('--input-root', type=Path, help='Loose ROOT directory or fallback for relocated files')
     p.add_argument('--output', required=True, type=Path, help='Preliminary release directory')
     p.add_argument('--run-info', type=Path, default=BASE/'imports/clas12_run_info_ND3_source.csv')
+    p.add_argument('--workers', type=int, default=1)
     args = p.parse_args()
+    if args.workers < 1:
+        p.error('Require at least one worker')
     if args.source is None and args.input_root is None:
         p.error('Supply --source or --input-root')
-    import uproot
 
     metadata = read_rows(args.run_info)
     config = json.loads((BASE/'imports/datasets.json').read_text())
@@ -221,24 +240,17 @@ def main():
                    common_selection='Fiducial 3, forward pion, forward or central proton, Q2 > 1.5 GeV², W >= 2 GeV, y <= 0.8',
                    fit_model='Run-charge conditional LU-only, UU/UL/LL fixed to zero',
                    sensitivity_step=STEP)
-    for target, periods in TARGETS.items():
-        hist = book()
-        for name in periods:
-            path = paths[name]
-            run_histograms = {}
-            records = {}
-            print(f'Scanning {name}', flush=True)
-            entries = 0
-            with uproot.open(path) as root:
-                tree = root[tree_name]
-                for arrays in tree.iterate(BRANCHES, library='np', step_size='100 MB'):
-                    entries += accumulate(hist, arrays, records, name, metadata, run_histograms)
-            run_results[name] = [dict(run=run, **fit_histogram(h))
-                                 for run, h in sorted(run_histograms.items())]
-            results['sources'][name] = dict(path=str(path), combinations=entries)
-            print(f'{name}: {entries:,} combinations before exclusivity cuts', flush=True)
-        for axis, *_ in AXES:
-            results['fits'][axis][target] = [fit_histogram(h) for h in hist[axis]]
+    with ProcessPoolExecutor(max_workers=min(args.workers, len(paths))) as pool:
+        scans = {name: pool.submit(scan_file, name, path, tree_name, metadata)
+                 for name, path in paths.items()}
+        for target, periods in TARGETS.items():
+            hist = book()
+            for name in periods:
+                period_hist, run_results[name], results['sources'][name] = scans.pop(name).result()
+                for axis in hist:
+                    hist[axis] += period_hist[axis]
+            for axis in hist:
+                results['fits'][axis][target] = [fit_histogram(h) for h in hist[axis]]
     save(output/'loose_bsa.json', results)
     render(output, results)
     save(output/'loose_bsa_by_run.json', dict(

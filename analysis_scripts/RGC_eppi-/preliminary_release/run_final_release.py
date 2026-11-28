@@ -176,7 +176,8 @@ def run_additional_studies(args, source, out):
     if args.loose_input_root is not None:
         subprocess.run([sys.executable, str(HERE/'loose_bsa.py'),
                         '--source', str(source), '--input-root', str(args.loose_input_root),
-                        '--output', str(out), *run_info], check=True)
+                        '--output', str(out), '--workers', str(args.workers),
+                        *run_info], check=True)
     if args.exclusivity_work is not None:
         subprocess.run([sys.executable, str(HERE/'exclusivity_systematic.py'),
                         '--source', str(source), '--release', str(out),
