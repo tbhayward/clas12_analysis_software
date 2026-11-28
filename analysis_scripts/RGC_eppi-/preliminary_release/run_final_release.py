@@ -105,6 +105,7 @@ def main():
     internal = out/'internal'
     internal.mkdir(exist_ok=True)
     save(internal/'rgb_fit_comparison.json', comparisons)
+    plot_rgb_comparison(internal, comparisons)
     diagnostics = out/'exclusivity'
     diagnostics.mkdir(exist_ok=True)
     from selection import load_selected_inputs
@@ -145,6 +146,37 @@ def main():
         writer.writeheader()
         writer.writerows(rows)
     plot(out, rows, projections)
+
+
+def plot_rgb_comparison(output, comparisons):
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(2, 2, figsize=(10, 7), sharex=True, sharey=True,
+                             layout='constrained')
+    for i, ax in enumerate(axes.flat):
+        ax.axhline(0, color='.65', lw=1)
+        for method, label, marker, color, offset in (
+            ('likelihood', 'Unbinned likelihood', 'o', 'black', -.014),
+            ('chi2', r'12-bin $\chi^2$ (Maggie method)', 's', 'tab:blue', .014),
+        ):
+            x, values, errors = [], [], []
+            for comparison in comparisons[i*6:(i+1)*6]:
+                result = comparison[method]
+                if result['status'] != 'valid':
+                    continue
+                j = (comparison['bin']-1) % 6
+                x.append((TP[j]+TP[j+1])/2+offset)
+                values.append(result['values'][2] if method == 'likelihood' else result['value'])
+                errors.append(result['errors'][2] if method == 'likelihood' else result['stat'])
+            ax.errorbar(x, values, yerr=errors, fmt=marker, color=color, capsize=3,
+                        label=label)
+        ax.set(title=rf'${XB[i]:.2f}<x_B<{XB[i+1]:.2f}$', ylim=(-.4, .4))
+    axes.flat[0].legend(fontsize=9)
+    fig.supxlabel(r"$-t'$ (GeV$^2$)")
+    fig.supylabel(r'$F_{LU}^{\sin\phi}/F_{UU}$')
+    fig.suptitle(r'RGB $\pi^-$ fit-method comparison')
+    fig.savefig(output/'rgb_fit_comparison.png', dpi=300)
+    plt.close(fig)
 
 
 def dilution_checks(inputs, replicas):
