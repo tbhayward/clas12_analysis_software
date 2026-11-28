@@ -461,7 +461,7 @@ def mass_cut_study(source, out, registry, groups, projections, nominal_rgb, repl
             for branch,key in [('analysis_bin','bin'),('runnum','runnum'),('evnum','evnum')]:
                 if not np.array_equal(a[branch],events[key]):
                     raise ValueError(f'{name}: event alignment mismatch')
-        for target, partner, threshold, below in zip(selected,(proton,pion),(1.12,1.1),(True,False)):
+        for target, partner, threshold, below in zip(selected,(proton,pion),(1.08,1.2),(True,False)):
             squared = mass2(positive+partner)
             keep = np.isfinite(squared) & (squared >= 0)
             keep &= squared < threshold**2 if below else squared > threshold**2
@@ -469,7 +469,7 @@ def mass_cut_study(source, out, registry, groups, projections, nominal_rgb, repl
 
     fig, axes = plt.subplots(2,2,figsize=(12,8),layout='constrained')
     results = {}
-    titles = (r'$M(p\pi^+_{\rm assumed})<1.12$ GeV', r'$M(\pi^-\pi^+_{\rm assumed})>1.10$ GeV')
+    titles = (r'$M(p\pi^+_{\rm assumed})<1.08$ GeV', r'$M(\pi^-\pi^+_{\rm assumed})>1.20$ GeV')
     for col, (axis, masks) in enumerate(zip(('xB','minus_tprime'),selected)):
         members, edges = projections[axis]
         edges = np.asarray(edges)
@@ -511,15 +511,15 @@ def mass_cut_study(source, out, registry, groups, projections, nominal_rgb, repl
                             offset = shift + (.065 if j==3 else 0)
                             ax.errorbar(center+offset*width,result['values'][j],yerr=result['errors'][j],
                                         fmt=marker,mfc='white' if mode=='Nominal' else color,
-                                        color=color,capsize=3,label=f'{label} {mode}')
+                                        color=color,capsize=3,label=mode if row==0 else f'{label} {mode}')
             results[axis].append(dict(bin=i+1, fine_bins=ids, dilution=dilution, fits=cuts))
         for row, scope in enumerate(('RGB','RGC')):
             ax = axes[row,col]
             ax.axhline(0,color='.65',lw=1)
-            ax.set(title=f'{scope} · {titles[col]}',ylim=(-.4,.4),
+            ax.set(title=f'{scope} · {titles[col]}',ylim=(-.1,.1) if row==0 else (-.3,.3),
                    xlim=(.1,.6) if col==0 else (0,1.2),
                    xlabel=r'$x_B$' if col==0 else r"$-t'$ (GeV$^2$)",
-                   ylabel=r'$F_{LU}^{\sin\phi}/F_{UU}$' if row==0 else 'Sine structure-function ratios')
+                   ylabel=r'$F_{LU}^{\sin\phi}/F_{UU}$' if row==0 else r'$F_{xy}^{\sin\phi}$')
             handles,labels = ax.get_legend_handles_labels()
             unique = dict(zip(labels,handles))
             ax.legend(unique.values(),unique.keys(),fontsize=8)
