@@ -56,6 +56,7 @@ def main():
     p.add_argument('--replicas', type=int, default=2000)
     p.add_argument('--run-info', type=Path, default=BASE/'imports/clas12_run_info_ND3_source.csv')
     p.add_argument('--clas6-data', type=Path, default=BASE/'imports/exclpim.txt')
+    p.add_argument('--integrated', action='store_true')
     a = p.parse_args()
     source = a.source
     registry_path = source/'channel_selection/selected_inputs.json'
@@ -86,6 +87,9 @@ def main():
                                             for cols in TP_GROUPS]),
     }
     a.output.mkdir(parents=True, exist_ok=True)
+    if a.integrated:
+        integrated(a.output, published_rows, groups, masks, inputs, a.replicas)
+        return
     results = {}
     for axis, (edges, members) in projections.items():
         projected = [dict(item, selected_counts=[
@@ -113,6 +117,105 @@ def main():
         results[axis] = dict(edges=edges.tolist(), bins=rows)
         plot(a.output, axis, edges, rows)
     (a.output/'comparison.json').write_text(json.dumps(dict(identity=identity, projections=results),indent=2)+'\n')
+
+
+def integrated(output, data, groups, masks, inputs, replicas):
+    """Fit 12 azimuth bins per sample, using bin-averaged harmonic responses."""
+    import matplotlib.pyplot as plt
+
+    counts = [dict(item, selected_counts=[sum(item['selected_counts'])]) for item in inputs]
+    dilution, _ = replica_bin((dict(inputs=counts), 0, replicas, 20261128))
+    df = dilution['df']
+    if not 0 < df < 1:
+        raise ValueError('Integrated overlap dilution is outside the physical interval')
+    edges = np.linspace(0, 2*np.pi, 13)
+    centers = (edges[1:]+edges[:-1])/2
+    phi = (2*np.pi-data[:,9])%(2*np.pi)
+    epsilon = data[:,10]
+    old = [
+        (phi, data[:,17], data[:,18],
+         np.column_stack((np.sqrt(2*epsilon*(1+epsilon))*np.sin(phi), epsilon*np.sin(2*phi)))),
+        (phi, data[:,15], data[:,16],
+         np.column_stack((np.sqrt(1-epsilon**2), np.sqrt(2*epsilon*(1-epsilon))*np.cos(phi)))),
+    ]
+    # For RGC, estimate the undiluted lab-axis asymmetries in each phi bin
+    # from the three conditional spin moments, retaining LU as a nuisance.
+    from likelihood import basis
+    blocks = [[] for _ in centers]
+    for name in PERIODS[3:]:
+        g = groups[name]
+        states = g['states']
+        weights = states[:,0]/states[:,0].sum()
+        moments = weights@states[:,1:]
+        cov = (states[:,1:]-moments).T@(weights[:,None]*(states[:,1:]-moments))
+        a = {k:v[masks[name]] for k,v in g['events'].items()}
+        spin = np.column_stack((a['h']*a['pb'], a['pt'], a['h']*a['pb']*a['pt']))
+        harmonics = basis(*(a[k] for k in ('phi','rb','rc','rv','rw')),1.,1.,1.)[:,2:]
+        indices = np.minimum(np.searchsorted(edges,a['phi'],side='right')-1,11)
+        for j, block in enumerate(blocks):
+            use = indices==j
+            if use.any():
+                block.append((spin[use]-moments,cov,harmonics[use]))
+    rgc = [[],[]]
+    for j, block in enumerate(blocks):
+        if not block:
+            continue
+        information = sum(len(spin)*cov for spin,cov,_ in block)
+        if np.linalg.matrix_rank(information)<3:
+            continue
+        variance = np.linalg.inv(information)
+        asym = variance@sum(spin.sum(axis=0) for spin,_,_ in block)
+        response = variance@sum(cov@np.vstack((h.sum(axis=0)*[1,0,0,0,0],
+                                               h.sum(axis=0)*[0,1,1,0,0],
+                                               h.sum(axis=0)*[0,0,0,1,1]))
+                                for _,cov,h in block)
+        for k, section in enumerate((slice(1,3),slice(3,5))):
+            rgc[k].append((j,asym[k+1]/df,np.sqrt(variance[k+1,k+1])/df,response[k+1,section]))
+    fig, axes = plt.subplots(1,2,figsize=(13,5),layout='constrained')
+    results = dict(dilution=dilution)
+    for k, (ax, observable) in enumerate(zip(axes,('UL','LL'))):
+        x,y,error,design = old[k]
+        bins = np.searchsorted(edges,x,side='right')-1
+        points = []
+        for j in range(12):
+            use = (bins==j)&np.isfinite(y)&np.isfinite(error)&(error>0)
+            if use.any():
+                weights = 1/error[use]**2
+                points.append((j,np.average(y[use],weights=weights),weights.sum()**-.5,
+                               np.average(design[use],axis=0,weights=weights)))
+        results[observable] = {}
+        for label, sample, color, shift in (('CLAS6',points,'tab:red',-.035),('RGC',rgc[k],'black',.035)):
+            if len(sample)<3:
+                results[observable][label] = dict(status='insufficient support')
+                continue
+            j,y,error,design = zip(*sample)
+            y,error,design = map(np.asarray,(y,error,design))
+            matrix = design/error[:,None]
+            beta,_,rank,_ = np.linalg.lstsq(matrix,y/error,rcond=None)
+            if rank<2:
+                results[observable][label] = dict(status='rank deficient')
+                continue
+            cov = np.linalg.inv(matrix.T@matrix)
+            if label=='RGC':
+                cov += np.outer(beta,beta)*(dilution['stat_std']/df)**2
+            stat = np.sqrt(np.diag(cov))
+            model = design@beta
+            chi2 = np.sum(((y-model)/error)**2)
+            ndf = len(y)-2
+            legend = f'{label}: {beta[0]:+.3f} ± {stat[0]:.3f}, {beta[1]:+.3f} ± {stat[1]:.3f} ({chi2:.1f}/{ndf})'
+            ax.errorbar(centers[list(j)]+shift,y,yerr=error,fmt='o',color=color,label=legend)
+            ax.plot(centers[list(j)]+shift,model,color=color)
+            results[observable][label] = dict(values=beta.tolist(), errors=stat.tolist(),
+                chi2=float(chi2),ndf=ndf,phi_bins=list(j))
+        ax.axhline(0,color='.7',lw=1)
+        ax.set(xlabel=r'$\phi$ (rad)',ylabel=f'$A_{{{observable}}}$',xlim=(0,2*np.pi))
+        ax.set_title('sin φ, sin 2φ' if k==0 else 'constant, cos φ')
+        if ax.get_legend_handles_labels()[0]:
+            ax.legend(fontsize=8)
+    fig.suptitle(r'CLAS6 and RGC $\pi^-$ • $2<W<2.6$, $1<Q^2<5$, $.10\leq x_B<.60$, $.05\leq-t^\prime<1.25$')
+    fig.savefig(output/'clas6_rgc_integrated_phi.png',dpi=300)
+    plt.close(fig)
+    (output/'integrated_phi.json').write_text(json.dumps(results,indent=2)+'\n')
 
 
 def plot(output, axis, edges, rows):

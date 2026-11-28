@@ -88,7 +88,7 @@ def main():
             rows = [dict(row, bin=int(row['bin']), value=float(row['value']), stat=float(row['stat']))
                     for row in csv.DictReader(stream)]
         provenance = json.loads((out/'provenance.json').read_text())
-        plot(out, rows, provenance['projections'])
+        plot(out, rows, provenance['projections'], source)
         diagnostics(source, out, a.run_info, provenance['projections'], rows,
                     provenance['identity'])
         return
@@ -155,7 +155,7 @@ def main():
         writer = csv.DictWriter(stream, fieldnames=['scope','axis','bin','observable','value','stat','events'])
         writer.writeheader()
         writer.writerows(rows)
-    plot(out, rows, projections)
+    plot(out, rows, projections, source)
     diagnostics(source, out, a.run_info, projections, rows, identity, groups)
 
 
@@ -220,9 +220,12 @@ def dilution_checks(inputs, replicas):
     return periods, summarize(transfer, transfer_draws)
 
 
-def plot(out, rows, projections):
+def plot(out, rows, projections, source):
     import matplotlib.pyplot as plt
     from plots import mark
+    import uproot
+    from selection import load_selected_inputs
+    registry = load_selected_inputs(source/'channel_selection/selected_inputs.json')
 
     labels = [r'$F_{LU}^{\sin\phi}/F_{UU}$', r'$F_{UL,\mathrm{lab}}^{\sin\phi}/F_{UU}$',
               r'$F_{UL,\mathrm{lab}}^{\sin 2\phi}/F_{UU}$', r'$F_{LL,\mathrm{lab}}/F_{UU}$',
@@ -248,7 +251,7 @@ def plot(out, rows, projections):
         fig, axes = plt.subplots(2, 3, figsize=(12, 7), sharex=True)
         for j, (ax, name) in enumerate(zip(axes.flat, NAMES[2:])):
             points(ax, [r for r in rows if r['axis']==axis and r['observable']==name], centers)
-            ax.set(ylabel=labels[j], xlim=(0,.6 if axis=='xB' else 1.2), ylim=(-.4,.4) if j<3 else ((.4,1) if j==3 else (-1,1)), xlabel=r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)")
+            ax.set(ylabel=labels[j], xlim=(0,.6 if axis=='xB' else 1.2), ylim=(-.4,.4) if j<3 else (-.4,1), xlabel=r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)")
         axes.flat[-1].set_visible(False)
         fig.suptitle(r'RGC polarized ND$_3$')
         mark(fig)
@@ -276,7 +279,13 @@ def plot(out, rows, projections):
                 fig, (left, ax) = plt.subplots(1, 2, figsize=(10, 4), layout='constrained')
                 for item in diagnostics['inputs']:
                     if item['dataset'] in ('RGC_spring2023_CD2','RGC_spring2023_CH2'):
-                        left.stairs(np.asarray(item['selected_counts'])/item['charge'], edges,
+                        branch = 'x' if axis == 'xB' else 'tprime'
+                        fine_edges = np.linspace(0, .6 if axis == 'xB' else 1.25, 61)
+                        with uproot.open(registry['files'][item['dataset']]['path']) as root:
+                            values = root[registry['tree']][branch].array(library='np')
+                        values = values if axis == 'xB' else -values
+                        counts = np.histogram(values, fine_edges)[0]
+                        left.stairs(counts/item['charge'], fine_edges,
                                     label=item['dataset'].rsplit('_',1)[1])
                 left.set(xlabel=xlabel, ylabel='Selected yield / charge',
                          xlim=(0,.6 if axis=='xB' else 1.2))
@@ -339,11 +348,17 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
     save(internal/'rgb_projected_fits.json', checks)
 
     fig, axes = plt.subplots(1,2,figsize=(10,4),layout='constrained')
-    columns = ['beam_energy']+[f'{particle}_{field}' for particle in ('e','p1','p2')
+    columns = ['beam_energy','x','tprime']+[f'{particle}_{field}' for particle in ('e','p1','p2')
                                for field in ('p','theta','phi')]
+    variables = [('x', np.linspace(.1,.6,51), r'$x_B$'),
+                 ('tprime', np.linspace(.05,1.25,61), r"$-t'$ (GeV$^2$)")]
+    mass_labels = (r'$M(p\pi^+_{\rm assumed})$',r'$M(\pi^-\pi^+_{\rm assumed})$')
     for names, label in ((PERIODS[:3],'RGB'), (PERIODS[3:],'RGC')):
-        edges = [np.linspace(MP+MPI,2.3,101), np.linspace(2*MPI,1.8,101)]
-        counts = [np.zeros(100,dtype=int),np.zeros(100,dtype=int)]
+        edges = [np.linspace(1,2.5,151), np.linspace(2*MPI,2.2,181)]
+        total = np.zeros(2,dtype=int)
+        above_old_edge = 0
+        correlations = [[np.zeros((len(e)-1,len(me)-1)) for _,e,_ in variables] for me in edges]
+        counts = [np.zeros(len(e)-1,dtype=int) for e in edges]
         for name in names:
             with uproot.open(registry['files'][name]['path']) as root:
                 for a in root[registry['tree']].iterate(columns,library='np',step_size='32 MB'):
@@ -352,12 +367,38 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
                     missing[:,2] += np.sqrt(a['beam_energy']**2-ME**2)
                     positive = np.column_stack((np.sqrt(MPI**2+(missing**2).sum(axis=1)),missing))
                     for i, partner in enumerate((proton,pion)):
-                        counts[i] += np.histogram(np.sqrt(np.maximum(0,mass2(positive+partner))),edges[i])[0]
-        for ax, bins, hist in zip(axes,edges,counts):
-            ax.stairs(hist,bins,label=label)
+                        mass = np.sqrt(np.maximum(0,mass2(positive+partner)))
+                        total[i] += np.isfinite(mass).sum()
+                        if i == 1:
+                            above_old_edge += np.count_nonzero(np.isfinite(mass) & (mass > 1.8))
+                        counts[i] += np.histogram(mass,edges[i])[0]
+                        for j,(key,bins,_) in enumerate(variables):
+                            values = a[key] if key == 'x' else -a[key]
+                            correlations[i][j] += np.histogram2d(values,mass,bins=(bins,edges[i]))[0]
+        for ax, bins, hist, n in zip(axes,edges,counts,total):
+            ax.stairs(hist/max(n,1),bins,label=label)
+        print(f'{label}: {above_old_edge:,} dipion entries above 1.8 GeV, '
+              f'{total[1]-counts[1].sum():,} outside the extended histogram', flush=True)
+        maps, panels = plt.subplots(2,2,figsize=(10,7),layout='constrained')
+        for i in range(2):
+            for j,(key,bins,xlabel) in enumerate(variables):
+                panel = panels[i,j]
+                hist = correlations[i][j]
+                norm = hist.sum(axis=1,keepdims=True)
+                fraction = np.divide(hist,norm,out=np.zeros_like(hist),where=norm>0)
+                mesh = panel.pcolormesh(bins,edges[i],fraction.T,shading='flat')
+                panel.axhline((1.232,.775)[i],color='white',ls='--',lw=1)
+                panel.set(xlabel=xlabel,ylabel=mass_labels[i]+' (GeV)',
+                          xlim=(0,.6 if key=='x' else 1.2),ylim=(1,1.6) if i==0 else (2*MPI,2.2))
+                maps.colorbar(mesh,ax=panel,label='Fraction within kinematic slice')
+        maps.suptitle(label+' selected combinations')
+        maps.savefig(internal/f'assumed_missing_pi_plus_correlations_{label}.png',dpi=300)
+        plt.close(maps)
+    axes[0].set_xlim(1,1.6)
+    axes[1].axvline(1.8,color='.6',ls=':',lw=1,label='Previous plot edge')
     for ax, label, resonance in zip(axes,(r'$M(p\pi^+_{\rm assumed})$',r'$M(\pi^-\pi^+_{\rm assumed})$'),(1.232,.775)):
         ax.axvline(resonance,color='.45',ls='--')
-        ax.set(xlabel=label+' (GeV)',ylabel='Selected combinations')
+        ax.set(xlabel=label+' (GeV)',ylabel='Fraction of selected combinations per bin')
         ax.legend()
     fig.savefig(internal/'assumed_missing_pi_plus.png',dpi=300)
     plt.close(fig)
