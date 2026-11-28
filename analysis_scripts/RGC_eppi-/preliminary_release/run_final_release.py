@@ -76,7 +76,7 @@ def main():
     p.add_argument('--run-info', type=Path, default=BASE/'imports/clas12_run_info_ND3_source.csv')
     p.add_argument('--workers', type=int, default=4)
     p.add_argument('--replicas', type=int, default=2000)
-    p.add_argument('--refresh-plots', action='store_true', help='Reuse saved release fits and dilution; refit only RGB projections')
+    p.add_argument('--refresh-plots', action='store_true', help='Reuse saved release fits and dilution; rerun internal diagnostics')
     a = p.parse_args()
     if a.workers < 1 or a.replicas < 2:
         p.error('Require positive workers and at least two replicas')
@@ -431,7 +431,7 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
     plt.close(fig)
 
 
-    plot_period_lu(out, groups, projections, rows)
+    plot_period_lu(out, groups, projections)
     plot_kinematic_means(out, registry, projections)
     mass_cut_study(source, out, registry, groups, projections, checks)
 
@@ -444,7 +444,8 @@ def mass_cut_study(source, out, registry, groups, projections, nominal_rgb):
     from kinematics import ME, MP, MPI, track, mass2
 
     selected = [{}, {}, {}, {}]
-    columns = ['beam_energy','analysis_bin','runnum','evnum'] + [
+    common_q2 = {}
+    columns = ['Q2','beam_energy','analysis_bin','runnum','evnum'] + [
         f'{particle}_{field}' for particle in ('e','p1','p2') for field in ('p','theta','phi')]
     for name in sorted(groups):
         with uproot.open(registry['files'][name]['path']) as root:
@@ -457,6 +458,7 @@ def mass_cut_study(source, out, registry, groups, projections, nominal_rgb):
         for branch,key in [('analysis_bin','bin'),('runnum','runnum'),('evnum','evnum')]:
             if not np.array_equal(a[branch],events[key]):
                 raise ValueError(f'{name}: event alignment mismatch')
+        common_q2[name] = a['Q2'] > 1.5
         for index, (target, partner, threshold, below) in enumerate(zip(selected,(proton,pion,proton,pion),(1.12,1.1,1.12,1.1),(True,False,False,True))):
             squared = mass2(positive+partner)
             keep = np.isfinite(squared) & (squared >= 0)
@@ -465,6 +467,8 @@ def mass_cut_study(source, out, registry, groups, projections, nominal_rgb):
             else:
                 keep &= (squared <= threshold**2) if below else (squared >= threshold**2)
             target[name] = keep
+
+    common_q2_lu(out, groups, projections, common_q2)
 
     fig, axes = plt.subplots(2,2,figsize=(12,10),layout='constrained')
     results = {}
@@ -561,50 +565,110 @@ def mass_cut_study(source, out, registry, groups, projections, nominal_rgb):
     save(out/'internal/assumed_missing_pi_plus_mass_cut_fits.json',results)
 
 
-def plot_period_lu(out, groups, projections, rows):
-    import matplotlib.pyplot as plt
-
-    fig, axes = plt.subplots(1,2,figsize=(11,4.5),sharey=True,layout='constrained')
+def common_q2_lu(out, groups, projections, masks):
+    """Apply the Fall 2019 Q² floor to both run groups using selected events."""
+    restricted = {
+        name: dict(events={key: value[masks[name]] for key, value in group['events'].items()},
+                   states=group['states'])
+        for name, group in groups.items()
+    }
     results = {}
-    periods = zip(PERIODS[:3], ('RGB Sp19','RGB Fa19','RGB Sp20'))
-    series = list(periods) + [(None,'RGC combined')]
-    for panel, axis in zip(axes, ('xB','minus_tprime')):
+    for axis, (members, _) in projections.items():
+        dilution = {row['bin']: row for row in json.loads(
+            (out/f'dilution_{axis}.json').read_text())['bins']}
+        results[axis] = []
+        for b, ids in enumerate(members, 1):
+            entry = dict(bin=b)
+            for scope, periods in (('RGB', PERIODS[:3]), ('RGC', PERIODS[3:])):
+                try:
+                    sample = slices(restricted, periods, ids)
+                    factor = (1., 0.)
+                    if scope == 'RGC':
+                        row = dilution[b]
+                        if not 0 < row['df'] < 1:
+                            raise ValueError('Nominal dilution is outside the physical interval')
+                        factor = (row['df'], row['stat_std'])
+                    entry[scope] = fit(sample, factor, fixed_uu=(0., 0.))
+                except ValueError as exc:
+                    entry[scope] = dict(status='unavailable', reason=str(exc))
+            results[axis].append(entry)
+    save(out/'internal/rgb_rgc_common_q2_lu.json', dict(q2_min=1.5, projections=results))
+
+
+def plot_period_lu(out, groups, projections):
+    import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
+    from scipy.stats import chi2
+
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5.2), sharey=True, layout='constrained')
+    labels = ('RGB Sp19', 'RGB Fa19', 'RGB Sp20', 'RGC Su22', 'RGC Fa22', 'RGC Sp23')
+    markers = ('o', 's', '^', 'D', 'v', 'P')
+    colors = ('tab:blue', 'tab:orange', 'tab:green', 'tab:purple', 'tab:red', 'tab:brown')
+    results = {}
+    for panel, axis in zip(axes, ('xB', 'minus_tprime')):
         members, edges = projections[axis]
         edges = np.asarray(edges)
-        centers = (edges[1:]+edges[:-1])/2
-        results[axis] = {}
-        for (period,label), marker, color, offset in zip(
-            series, ('o','s','^','D'), ('tab:blue','tab:orange','tab:green','black'),
-            (-.105,-.035,.035,.105)
-        ):
-            points = []
-            if period is None:
-                points = [r for r in rows if r['scope']=='RGC' and r['axis']==axis
-                          and r['observable']==NAMES[2]]
-            else:
-                fits = []
-                for b, ids in enumerate(members, 1):
-                    events = groups[period]['events']
-                    if np.isin(events['bin'], ids).any():
-                        result = fit(slices(groups,[period],ids),(1.,0.),fixed_uu=(0.,0.))
-                    else:
-                        result = dict(status='empty')
-                    fits.append(dict(bin=b,**result))
-                    if result['status']=='valid':
-                        points.append(dict(bin=b,value=result['values'][2],stat=result['errors'][2]))
-                results[axis][period] = fits
-            bins = np.asarray([point['bin']-1 for point in points],dtype=int)
-            panel.errorbar((centers+offset*np.diff(edges))[bins],
-                           [point['value'] for point in points],yerr=[point['stat'] for point in points],
-                           fmt=marker,color=color,capsize=3,label=label)
-        panel.axhline(0,color='.65',lw=1)
-        panel.set(xlim=(.1,.6) if axis=='xB' else (0,1.2),ylim=(-.2,.2),
-                  xlabel=r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)")
+        centers = (edges[1:] + edges[:-1]) / 2
+        dilution = {row['bin']: row for row in json.loads(
+            (out/f'dilution_{axis}.json').read_text())['bins']}
+        fits_by_period = {}
+        points_by_period = {}
+        for period, label, marker, color, offset in zip(
+                PERIODS, labels, markers, colors, np.linspace(-.14, .14, 6)):
+            fits, points = [], {}
+            for b, ids in enumerate(members, 1):
+                try:
+                    sample = slices(groups, [period], ids)
+                    factor = (1., 0.)
+                    if period in PERIODS[3:]:
+                        row = dilution[b]
+                        if not 0 < row['df'] < 1:
+                            raise ValueError('Nominal dilution is outside the physical interval')
+                        factor = (row['df'], row['stat_std'])
+                    result = fit(sample, factor, fixed_uu=(0., 0.))
+                except ValueError as exc:
+                    result = dict(status='unavailable', reason=str(exc))
+                fits.append(dict(bin=b, **result))
+                if result['status'] == 'valid':
+                    value, stat = result['values'][2], result['errors'][2]
+                    if np.isfinite(value) and np.isfinite(stat) and stat > 0:
+                        points[b] = (value, stat)
+            fits_by_period[period] = fits
+            points_by_period[period] = points
+            bins = np.asarray(list(points), dtype=int) - 1
+            panel.errorbar((centers + offset*np.diff(edges))[bins],
+                           [point[0] for point in points.values()],
+                           yerr=[point[1] for point in points.values()],
+                           fmt=marker, color=color, capsize=2, label=label)
+        comparisons = {}
+        handles, captions = panel.get_legend_handles_labels()
+        for scope, periods in (('RGB', PERIODS[:3]), ('RGC', PERIODS[3:])):
+            statistic, ndf, used = 0., 0, []
+            for b in range(1, len(members) + 1):
+                points = [points_by_period[p][b] for p in periods if b in points_by_period[p]]
+                if len(points) < 2:
+                    continue
+                values, errors = np.asarray(points).T
+                mean = np.average(values, weights=1/errors**2)
+                statistic += np.sum(((values - mean)/errors)**2)
+                ndf += len(points) - 1
+                used.append(dict(bin=b, periods=len(points)))
+            probability = float(chi2.sf(statistic, ndf)) if ndf else None
+            comparisons[scope] = dict(chi2=float(statistic), ndf=ndf, p_value=probability, bins=used)
+            caption = (rf'{scope} $\chi^2/\mathrm{{ndf}}={statistic:.2f}/{ndf}$, $p={probability:.3g}$'
+                       if ndf else f'{scope} comparison unavailable')
+            handles.append(Line2D([], [], linestyle='none'))
+            captions.append(caption)
+        results[axis] = {**fits_by_period, 'period_comparison': comparisons}
+        panel.axhline(0, color='.65', lw=1)
+        panel.set(xlim=(.1, .6) if axis == 'xB' else (0, 1.2), ylim=(-.2, .2),
+                  xlabel=r'$x_B$' if axis == 'xB' else r"$-t'$ (GeV$^2$)")
+        panel.legend(handles, captions, ncol=2, fontsize=8, loc='lower center',
+                     bbox_to_anchor=(.5, 1), frameon=False)
     axes[0].set_ylabel(r'$F_{LU}^{\sin\phi}/F_{UU}$')
-    axes[0].legend(ncol=2,fontsize=8,loc='upper left')
-    fig.savefig(out/'internal/rgb_periods_rgc_lu.png',dpi=300)
+    fig.savefig(out/'internal/rgb_periods_rgc_lu.png', dpi=300)
     plt.close(fig)
-    save(out/'internal/rgb_period_projected_fits.json',results)
+    save(out/'internal/rgb_period_projected_fits.json', results)
 
 
 def plot_kinematic_means(out, registry, projections):
