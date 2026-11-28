@@ -431,12 +431,15 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
     plt.close(fig)
 
 
+    plot_kinematic_means(out, registry, projections)
     mass_cut_study(source, out, registry, groups, projections, checks)
 
 
 def mass_cut_study(source, out, registry, groups, projections, nominal_rgb):
     import matplotlib.pyplot as plt
     import uproot
+    from matplotlib.lines import Line2D
+    from scipy.stats import chi2
     from kinematics import ME, MP, MPI, track, mass2
 
     selected = [{}, {}, {}, {}]
@@ -478,6 +481,7 @@ def mass_cut_study(source, out, registry, groups, projections, nominal_rgb):
             for masks in (selected[col], selected[col+2])
         ]
         results[axis] = []
+        comparisons = {scope: {} for scope in ('RGB','RGC')}
         for i, ids in enumerate(members):
             cuts = {}
             for row, (scope,names,nominal) in enumerate((
@@ -500,6 +504,17 @@ def mass_cut_study(source, out, registry, groups, projections, nominal_rgb):
 
                     fits_by_cut.append(dict(fit=cut, dilution=dilution, dilution_source='nominal full sample' if scope=='RGC' else None))
                 cuts[scope] = dict(mass_cut=fits_by_cut[0], complement=fits_by_cut[1])
+                left, right = (entry['fit'] for entry in fits_by_cut)
+                if left['status'] == right['status'] == 'valid':
+                    for j in ((2,) if scope=='RGB' else (2,3)):
+                        variance = left['errors'][j]**2 + right['errors'][j]**2
+                        if scope=='RGC':
+                            variance -= (2*dilution['stat_std']**2
+                                         * left['dilution_derivative'][j]
+                                         * right['dilution_derivative'][j])
+                        if variance > 0 and np.isfinite(variance):
+                            delta = left['values'][j]-right['values'][j]
+                            comparisons[scope].setdefault(j, []).append((i+1, delta**2/variance))
                 ax = axes[row,col]
                 center = (edges[i]+edges[i+1])/2
                 width = edges[i+1]-edges[i]
@@ -517,16 +532,85 @@ def mass_cut_study(source, out, registry, groups, projections, nominal_rgb):
         for row, scope in enumerate(('RGB','RGC')):
             ax = axes[row,col]
             ax.axhline(0,color='.65',lw=1)
-            ax.set(title=scope,ylim=(-.1,.1) if row==0 else (-.3,.3),
+            ax.set(title=scope,ylim=(-.2,.2) if row==0 else (-.4,.4),
                    xlim=(.1,.6) if col==0 else (0,1.2),
                    xlabel=r'$x_B$' if col==0 else r"$-t'$ (GeV$^2$)",
                    ylabel=r'$F_{LU}^{\sin\phi}/F_{UU}$' if row==0 else r'$F_{xy}^{\sin\phi}$')
             handles,labels = ax.get_legend_handles_labels()
             unique = dict(zip(labels,handles))
+            summary = {}
+            for j in ((2,) if scope=='RGB' else (2,3)):
+                contributions = comparisons[scope].get(j, [])
+                label = 'LU' if j==2 else 'UL'
+                if contributions:
+                    statistic = sum(value for _, value in contributions)
+                    ndf = len(contributions)
+                    probability = float(chi2.sf(statistic, ndf))
+                    summary[label] = dict(chi2=statistic, ndf=ndf, p_value=probability,
+                                          bins=[b for b,_ in contributions])
+                    caption = rf'{label} subsets: $\chi^2/\mathrm{{ndf}}={statistic:.2f}/{ndf}$, $p={probability:.3g}$'
+                else:
+                    caption = f'{label} subsets: comparison unavailable'
+                unique[caption] = Line2D([], [], linestyle='none')
             ax.legend(unique.values(),unique.keys(),fontsize=8)
+            results[axis][0].setdefault('subset_comparison', {})[scope] = summary
     fig.savefig(out/'internal/assumed_missing_pi_plus_mass_cut_fits.png',dpi=300)
     plt.close(fig)
     save(out/'internal/assumed_missing_pi_plus_mass_cut_fits.json',results)
+
+
+def plot_kinematic_means(out, registry, projections):
+    import matplotlib.pyplot as plt
+    import uproot
+
+    labels = (r'$Q^2$ (GeV$^2$)', r'$W$ (GeV)', r'$x_B$', r"$-t'$ (GeV$^2$)",
+              r'$W/A$ (depolarization ratio)', r'$p_{\pi^-}$ (GeV)',
+              r'$\theta_{\pi^-}$ (deg)', r'$p_p$ (GeV)', r'$\theta_p$ (deg)')
+    branches = ['analysis_bin','Q2','W','x','tprime','DepW','DepA','p2_p','p2_theta','p1_p','p1_theta']
+    summaries = {}
+    for scope, names in (('RGB',PERIODS[:3]),('RGC',PERIODS[3:])):
+        moments = np.zeros((3,len(labels),24))
+        for name in names:
+            with uproot.open(registry['files'][name]['path']) as root:
+                for a in root[registry['tree']].iterate(branches,library='np',step_size='32 MB'):
+                    with np.errstate(divide='ignore', invalid='ignore'):
+                        depol = a['DepW']/a['DepA']
+                    values = (a['Q2'],a['W'],a['x'],-a['tprime'],depol,a['p2_p'],
+                              np.degrees(a['p2_theta']),a['p1_p'],np.degrees(a['p1_theta']))
+                    bins = a['analysis_bin']-1
+                    for j, value in enumerate(values):
+                        keep = np.isfinite(value)
+                        for order in range(3):
+                            moments[order,j] += np.bincount(bins[keep],weights=value[keep]**order,
+                                                            minlength=24)
+        summaries[scope] = moments
+    table = []
+    for axis, (members, edges) in projections.items():
+        edges = np.asarray(edges)
+        centers = (edges[:-1]+edges[1:])/2
+        fig, axes = plt.subplots(3,3,figsize=(12,9),sharex=True,layout='constrained')
+        for j, panel in enumerate(axes.flat):
+            for scope, marker, color, shift in (('RGB','s','tab:blue',-.04),('RGC','o','black',.04)):
+                count, total, squares = np.array([
+                    summaries[scope][:,j,np.asarray(ids)-1].sum(axis=1) for ids in members]).T
+                keep = count > 1
+                mean = total[keep]/count[keep]
+                variance = np.maximum(0,(squares[keep]-count[keep]*mean**2)/(count[keep]-1))
+                stat = np.sqrt(variance/count[keep])
+                panel.errorbar((centers+shift*np.diff(edges))[keep],mean,yerr=stat,
+                               fmt=marker,color=color,capsize=2,label=scope)
+                for b, value, error in zip(np.flatnonzero(keep),mean,stat):
+                    table.append(dict(axis=axis,bin=int(b+1),quantity=branches[1+j] if j<4 else labels[j],
+                                      scope=scope,mean=float(value),standard_error=float(error),
+                                      combinations=int(count[b])))
+            panel.set(ylabel=labels[j],xlim=(.1,.6) if axis=='xB' else (0,1.2))
+            if j==2:
+                panel.set_ylim(.1,.6)
+        axes[0,0].legend()
+        fig.supxlabel(r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)")
+        fig.savefig(out/f'internal/rgb_rgc_kinematics_{axis}.png',dpi=300)
+        plt.close(fig)
+    save(out/'internal/rgb_rgc_kinematic_means.json',table)
 
 
 if __name__ == '__main__':
