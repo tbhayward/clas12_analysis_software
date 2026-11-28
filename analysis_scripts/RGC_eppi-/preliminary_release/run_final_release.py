@@ -443,7 +443,7 @@ def mass_cut_study(source, out, registry, groups, projections, nominal_rgb, repl
     if material['cutset_id'] != registry['cutset_id']:
         raise ValueError('Material counts and selected events have different cut sets')
     inputs = {item['dataset']: item for item in material['inputs']}
-    selected = [{}, {}]
+    selected = [{}, {}, {}, {}]
     columns = ['beam_energy','analysis_bin','runnum','evnum'] + [
         f'{particle}_{field}' for particle in ('e','p1','p2') for field in ('p','theta','phi')]
     for name in sorted(set(inputs) | set(groups)):
@@ -461,26 +461,33 @@ def mass_cut_study(source, out, registry, groups, projections, nominal_rgb, repl
             for branch,key in [('analysis_bin','bin'),('runnum','runnum'),('evnum','evnum')]:
                 if not np.array_equal(a[branch],events[key]):
                     raise ValueError(f'{name}: event alignment mismatch')
-        for target, partner, threshold, below in zip(selected,(proton,pion),(1.08,1.2),(True,False)):
+        for index, (target, partner, threshold, below) in enumerate(zip(selected,(proton,pion,proton,pion),(1.12,1.1,1.12,1.1),(True,False,False,True))):
             squared = mass2(positive+partner)
             keep = np.isfinite(squared) & (squared >= 0)
-            keep &= squared < threshold**2 if below else squared > threshold**2
+            if index < 2:
+                keep &= (squared < threshold**2) if below else (squared > threshold**2)
+            else:
+                keep &= (squared <= threshold**2) if below else (squared >= threshold**2)
             target[name] = keep if name in groups else np.bincount(bins[keep],minlength=25)[1:25]
 
     fig, axes = plt.subplots(2,2,figsize=(12,8),layout='constrained')
     results = {}
-    titles = (r'$M(p\pi^+_{\rm assumed})<1.08$ GeV', r'$M(\pi^-\pi^+_{\rm assumed})>1.20$ GeV')
-    for col, (axis, masks) in enumerate(zip(('xB','minus_tprime'),selected)):
+    titles = (r'$M(p\pi^+_{\rm assumed})<1.12$ GeV', r'$M(\pi^-\pi^+_{\rm assumed})>1.10$ GeV')
+    complements = (titles[0].replace('<',r'\geq '), titles[1].replace('>',r'\leq '))
+    for col, axis in enumerate(('xB','minus_tprime')):
         members, edges = projections[axis]
         edges = np.asarray(edges)
         nominal_rgc = json.loads((out/f'fits_{axis}.json').read_text())
-        restricted = {name: dict(events={k:v[masks[name]] for k,v in group['events'].items()},
-                                  states=group['states']) for name,group in groups.items()}
-        counts = []
-        for name,item in inputs.items():
-            fine = (np.bincount(restricted[name]['events']['bin'],minlength=25)[1:25]
-                    if name in groups else masks[name])
-            counts.append(dict(item,selected_counts=[sum(int(fine[b-1]) for b in ids) for ids in members]))
+        samples = []
+        for masks in (selected[col], selected[col+2]):
+            restricted = {name: dict(events={k:v[masks[name]] for k,v in group['events'].items()},
+                                      states=group['states']) for name,group in groups.items()}
+            counts = []
+            for name,item in inputs.items():
+                fine = (np.bincount(restricted[name]['events']['bin'],minlength=25)[1:25]
+                        if name in groups else masks[name])
+                counts.append(dict(item,selected_counts=[sum(int(fine[b-1]) for b in ids) for ids in members]))
+            samples.append((restricted, counts))
         results[axis] = []
         for i, ids in enumerate(members):
             dilution = None
@@ -488,35 +495,41 @@ def mass_cut_study(source, out, registry, groups, projections, nominal_rgb, repl
             for row, (scope,names,nominal) in enumerate((
                 ('RGB',PERIODS[:3],nominal_rgb[axis][i]),('RGC',PERIODS[3:],nominal_rgc[i])
             )):
-                try:
-                    sample = slices(restricted,names,ids)
-                    factor = (1.,0.)
-                    if scope=='RGC':
-                        dilution,_ = replica_bin((dict(inputs=counts),i,replicas,20261128))
-                        if not 0 < dilution['df'] < 1:
-                            raise ValueError('Dilution is outside the physical interval')
-                        factor = (dilution['df'],dilution['stat_std'])
-                    cut = fit(sample,factor,fixed_uu=(0.,0.))
-                except (ValueError,RuntimeError,np.linalg.LinAlgError) as error:
-                    cut = dict(status='invalid',reason=str(error))
-                cuts[scope] = cut
+                fits_by_cut = []
+                for restricted, counts in samples:
+                    dilution = None
+                    try:
+                        sample = slices(restricted,names,ids)
+                        factor = (1.,0.)
+                        if scope=='RGC':
+                            dilution,_ = replica_bin((dict(inputs=counts),i,replicas,20261128))
+                            if not 0 < dilution['df'] < 1:
+                                raise ValueError('Dilution is outside the physical interval')
+                            factor = (dilution['df'],dilution['stat_std'])
+                        cut = fit(sample,factor,fixed_uu=(0.,0.))
+                    except (ValueError,RuntimeError,np.linalg.LinAlgError) as error:
+                        cut = dict(status='invalid',reason=str(error))
+
+                    fits_by_cut.append(dict(fit=cut, dilution=dilution))
+                cuts[scope] = dict(mass_cut=fits_by_cut[0], complement=fits_by_cut[1])
                 ax = axes[row,col]
                 center = (edges[i]+edges[i+1])/2
                 width = edges[i+1]-edges[i]
                 for j, label, color in ([(2,'LU','tab:blue')] if row==0 else
                                          [(2,'LU','tab:blue'),(3,'UL','tab:orange')]):
                     for mode, result, marker, shift in (
-                        ('Nominal',nominal,'o',-.035),('Mass cut',cut,'s',.035)):
+                        ('Nominal',nominal,'o',-.07),(titles[col],fits_by_cut[0]['fit'],'s',0),
+                        (complements[col],fits_by_cut[1]['fit'],'^',.07)):
                         if result['status']=='valid':
                             offset = shift + (.065 if j==3 else 0)
                             ax.errorbar(center+offset*width,result['values'][j],yerr=result['errors'][j],
                                         fmt=marker,mfc='white' if mode=='Nominal' else color,
                                         color=color,capsize=3,label=mode if row==0 else f'{label} {mode}')
-            results[axis].append(dict(bin=i+1, fine_bins=ids, dilution=dilution, fits=cuts))
+            results[axis].append(dict(bin=i+1, fine_bins=ids, fits=cuts))
         for row, scope in enumerate(('RGB','RGC')):
             ax = axes[row,col]
             ax.axhline(0,color='.65',lw=1)
-            ax.set(title=f'{scope} · {titles[col]}',ylim=(-.1,.1) if row==0 else (-.3,.3),
+            ax.set(title=scope,ylim=(-.1,.1) if row==0 else (-.3,.3),
                    xlim=(.1,.6) if col==0 else (0,1.2),
                    xlabel=r'$x_B$' if col==0 else r"$-t'$ (GeV$^2$)",
                    ylabel=r'$F_{LU}^{\sin\phi}/F_{UU}$' if row==0 else r'$F_{xy}^{\sin\phi}$')
