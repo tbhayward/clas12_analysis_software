@@ -264,7 +264,7 @@ def plot(output, axis, edges, rows):
             if points:
                 x,y,e = zip(*points)
                 ax.errorbar(x,y,yerr=e,fmt=marker,capsize=3,label=label)
-        ax.set(ylim=(-1,1), ylabel=labels[j], xlabel=r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)")
+        ax.set(xlim=(.1,.6) if axis=='xB' else (0,1.2), ylim=(-1,1), ylabel=labels[j], xlabel=r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)")
         if ax.get_legend_handles_labels()[0]:
             ax.legend()
     fig.suptitle(r"CLAS6 and RGC $\pi^-$, $2<W<2.6$ GeV, $1<Q^2<5$ GeV$^2$")

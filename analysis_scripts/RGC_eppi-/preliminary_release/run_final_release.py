@@ -251,7 +251,7 @@ def plot(out, rows, projections, source):
         fig, axes = plt.subplots(2, 3, figsize=(12, 7), sharex=True)
         for j, (ax, name) in enumerate(zip(axes.flat, NAMES[2:])):
             points(ax, [r for r in rows if r['axis']==axis and r['observable']==name], centers)
-            ax.set(ylabel=labels[j], xlim=(0,.6 if axis=='xB' else 1.2), ylim=(-.4,.4) if j<3 else (-.4,1), xlabel=r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)")
+            ax.set(ylabel=labels[j], xlim=((.1,.6) if axis=='xB' else (0,1.2)), ylim=(-.4,.4) if j<3 else (-.4,1), xlabel=r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)")
         axes.flat[-1].set_visible(False)
         fig.suptitle(r'RGC polarized ND$_3$')
         mark(fig)
@@ -265,7 +265,7 @@ def plot(out, rows, projections, source):
         ax.errorbar([centers[r['bin']] for r in dilution], [r['df'] for r in dilution],
                     yerr=[r['stat_std'] for r in dilution], fmt='o', color='black', capsize=3)
         ax.set(xlabel=r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)",
-               ylabel=r'Dilution factor $D_f$', ylim=(.2,.5), xlim=(0,.6 if axis=='xB' else 1.2))
+               ylabel=r'Dilution factor $D_f$', ylim=(.2,.5), xlim=((.1,.6) if axis=='xB' else (0,1.2)))
         fig.tight_layout()
         fig.savefig(out/f'dilution_{axis}.png', dpi=300)
         plt.close(fig)
@@ -288,7 +288,7 @@ def plot(out, rows, projections, source):
                         left.stairs(counts/item['charge'], fine_edges,
                                     label=item['dataset'].rsplit('_',1)[1])
                 left.set(xlabel=xlabel, ylabel='Selected yield / charge',
-                         xlim=(0,.6 if axis=='xB' else 1.2))
+                         xlim=((.1,.6) if axis=='xB' else (0,1.2)))
                 left.legend()
             else:
                 fig, ax = plt.subplots(figsize=(6, 4), layout='constrained')
@@ -300,7 +300,7 @@ def plot(out, rows, projections, source):
                              for r in valid],
                             [r['value'] for r in valid], yerr=[r['stat'] for r in valid],
                             fmt=marker, capsize=3, label=label)
-            ax.set(xlabel=xlabel, ylabel=ylabel, xlim=(0,.6 if axis=='xB' else 1.2))
+            ax.set(xlabel=xlabel, ylabel=ylabel, xlim=((.1,.6) if axis=='xB' else (0,1.2)))
             ax.legend()
             fig.savefig(out/f'dilution_{axis}_{suffix}.png', dpi=300)
             plt.close(fig)
@@ -310,7 +310,6 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
     import matplotlib.pyplot as plt
     import uproot
     from kinematics import ME, MP, MPI, track, mass2
-    from matplotlib.colors import LogNorm
     from selection import load_selected_inputs
 
     internal = out/'internal'
@@ -340,7 +339,7 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
         ax.errorbar([centers[r['bin']-1] for r in rgc], [r['value'] for r in rgc],
                     yerr=[r['stat'] for r in rgc],fmt='o',color='black',capsize=3,label='RGC')
         ax.axhline(0,color='.65',lw=1)
-        ax.set(xlim=(0,.6 if axis=='xB' else 1.2),ylim=(-.4,.4),
+        ax.set(xlim=((.1,.6) if axis=='xB' else (0,1.2)),ylim=(-.4,.4),
                xlabel=r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)")
         ax.legend()
     axes[0].set_ylabel(r'$F_{LU}^{\sin\phi}/F_{UU}$')
@@ -354,10 +353,13 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
     variables = [('x', np.linspace(.1,.6,51), r'$x_B$'),
                  ('tprime', np.linspace(.05,1.25,61), r"$-t'$ (GeV$^2$)")]
     mass_labels = (r'$M(p\pi^+_{\rm assumed})$',r'$M(\pi^-\pi^+_{\rm assumed})$')
+    profiles, profile_axes = plt.subplots(2, 2, figsize=(10,7), layout='constrained')
+    profile_edges = (np.linspace(1,1.4,9), np.linspace(.25,2.2,40))
     for names, label in ((PERIODS[:3],'RGB'), (PERIODS[3:],'RGC')):
-        edges = [np.linspace(1,2.5,151), np.linspace(2*MPI,2.2,181)]
+        edges = [np.linspace(1,2.5,151), np.linspace(2*MPI,2.5,209)]
         total = np.zeros(2,dtype=int)
         above_old_edge = 0
+        moments = [[np.zeros((3,len(e)-1)) for _ in variables] for e in profile_edges]
         correlations = [[np.zeros((len(e)-1,len(me)-1)) for _,e,_ in variables] for me in edges]
         counts = [np.zeros(len(e)-1,dtype=int) for e in edges]
         for name in names:
@@ -375,6 +377,10 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
                         counts[i] += np.histogram(mass,edges[i])[0]
                         for j,(key,bins,_) in enumerate(variables):
                             values = a[key] if key == 'x' else -a[key]
+                            finite = np.isfinite(values) & np.isfinite(mass)
+                            for order in range(3):
+                                moments[i][j][order] += np.histogram(
+                                    mass[finite], profile_edges[i], weights=values[finite]**order)[0]
                             correlations[i][j] += np.histogram2d(values,mass,bins=(bins,edges[i]))[0]
         for ax, bins, hist, n in zip(axes,edges,counts,total):
             ax.stairs(hist/max(n,1),bins,label=label)
@@ -388,20 +394,37 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
                 norm = hist.sum(axis=1,keepdims=True)
                 fraction = np.divide(hist,norm,out=np.zeros_like(hist),where=norm>0)
                 positive = np.ma.masked_less_equal(fraction, 0)
-                mesh = panel.pcolormesh(edges[i],bins,positive,shading='flat',
-                                        norm=LogNorm(vmin=1e-5,vmax=1))
+                mesh = panel.pcolormesh(edges[i],bins,positive,shading='flat', vmin=0)
                 panel.axvline((1.232,.775)[i],color='white',ls='--',lw=1)
                 panel.set(xlabel=mass_labels[i]+' (GeV)',ylabel=xlabel,
                           xlim=(1,1.4) if i==0 else (2*MPI,2.2),
-                          ylim=(0,.6 if key=='x' else 1.2))
+                          ylim=((.1,.6) if key=='x' else (0,1.2)))
+                counts, sums, squares = moments[i][j]
+                keep = counts > 1
+                mean = sums[keep]/counts[keep]
+                variance = np.maximum(0, (squares[keep]-counts[keep]*mean**2)/(counts[keep]-1))
+                axis = profile_axes[i,j]
+                mass_centers = (profile_edges[i][1:]+profile_edges[i][:-1])/2
+                axis.errorbar(mass_centers[keep], mean, yerr=np.sqrt(variance/counts[keep]),
+                              fmt='o-', ms=3, capsize=2, label=label)
+                axis.set(xlabel=mass_labels[i]+' (GeV)', ylabel='Mean '+xlabel,
+                         ylim=(.1,.6) if key=='x' else (0,1.2),
+                         xlim=(profile_edges[i][0], profile_edges[i][-1]))
                 maps.colorbar(mesh,ax=panel,label='Fraction within kinematic slice')
         maps.suptitle(label+' selected combinations')
         maps.savefig(internal/f'assumed_missing_pi_plus_correlations_{label}.png',dpi=300)
         plt.close(maps)
+    for i, row in enumerate(profile_axes):
+        for axis in row:
+            axis.axvline((1.232,.775)[i],color='.5',ls='--',lw=1)
+    profile_axes[0,0].legend()
+    profiles.savefig(internal/'assumed_missing_pi_plus_kinematic_means.png',dpi=300)
+    plt.close(profiles)
     axes[0].set_xlim(1,1.6)
-    axes[1].axvline(1.8,color='.6',ls=':',lw=1,label='Previous plot edge')
+    axes[1].set_xlim(2*MPI,2.5)
     for ax, label, resonance in zip(axes,(r'$M(p\pi^+_{\rm assumed})$',r'$M(\pi^-\pi^+_{\rm assumed})$'),(1.232,.775)):
-        ax.axvline(resonance,color='.45',ls='--')
+        resonance_label = r'$\Delta^{++}$ mass' if ax is axes[0] else r'$\rho^0$ mass'
+        ax.axvline(resonance,color='.45',ls='--',label=resonance_label)
         ax.set(xlabel=label+' (GeV)',ylabel='Fraction of selected combinations per bin')
         ax.legend()
     fig.savefig(internal/'assumed_missing_pi_plus.png',dpi=300)
