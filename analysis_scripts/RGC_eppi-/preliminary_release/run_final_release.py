@@ -431,6 +431,9 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
     plt.close(fig)
 
 
+    from lu_background_checks import run_background_checks
+
+    run_background_checks(out, registry, groups, run_info, projections['minus_tprime'], rows)
     plot_period_lu(out, groups, projections)
     plot_kinematic_means(out, registry, projections)
     mass_cut_study(source, out, registry, groups, projections, checks)

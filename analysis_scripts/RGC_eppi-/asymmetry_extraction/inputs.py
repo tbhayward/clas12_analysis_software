@@ -31,7 +31,7 @@ def read_rows(path):
     return rows
 
 
-def states_for(period,runs,rows):
+def states_for(period,runs,rows,*,unpolarized=False):
     records={};states=[]
     for run in runs:
         if run not in rows:raise ValueError(f'{period}: missing charge metadata for run {run}')
@@ -44,18 +44,39 @@ def states_for(period,runs,rows):
             if len(v)!=5:raise ValueError(f'{period} run {run}: expected six-column RGC row')
             qp,qm,pt=v[1:4]
         if qp<0 or qm<0 or qp+qm<=0:raise ValueError(f'{period} run {run}: nonpositive source-run exposure')
-        if abs(pt)>1 or (period.startswith('RGC') and pt==0):raise ValueError(f'{period} run {run}: invalid target polarization')
+        if abs(pt)>1 or (unpolarized and pt!=0) or (period.startswith('RGC') and not unpolarized and pt==0):raise ValueError(f'{period} run {run}: invalid target polarization')
         pb=beam_pol(run);records[run]=dict(q_plus=qp,q_minus=qm,pt=pt,pb=pb)
         for h,q in [(1,qp),(-1,qm)]:
             if q>0:states.append([q,h*pb,pt,h*pb*pt])
     return np.array(states),records
 
 
+def read_selected_group(name,registry,rows,*,unpolarized=False):
+    import uproot
+    item=registry['files'][name]
+    with uproot.open(item['path']) as f:
+        report=json.loads(str(f['selection_manifest']))
+        if report['partial'] or report['read_rows']!=report['source_entries']:raise ValueError(name+': incomplete export')
+        arrays=f[registry['tree']].arrays(['runnum','evnum','analysis_bin','phi2','helicity','beam_pol','target_pol','DepA','DepB','DepC','DepV','DepW'],library='np')
+    states,records=states_for(name,sorted(map(int,report['runs'])),rows,unpolarized=unpolarized)
+    if not all(np.all(np.isfinite(a)) for a in arrays.values()):raise ValueError(name+': nonfinite event input')
+    if np.any(arrays['DepA']<=0):raise ValueError(name+': nonpositive DepA')
+    if np.any(~np.isin(arrays['helicity'],[-1,1])):raise ValueError(name+': invalid helicity')
+    if np.any((arrays['phi2']<0)|(arrays['phi2']>2*np.pi+1e-8)):raise ValueError(name+': phi2 is not radians')
+    for run in np.unique(arrays['runnum']):
+        m=arrays['runnum']==run;r=records[int(run)]
+        if not np.allclose(arrays['beam_pol'][m],r['pb'],atol=1e-8,rtol=0):raise ValueError(f'{name}: beam polarization mismatch for {run}')
+        if not np.allclose(arrays['target_pol'][m],r['pt'],atol=5e-4,rtol=0):raise ValueError(f'{name}: target polarization mismatch for {run}')
+        if (r['q_plus']==0 and np.any(arrays['helicity'][m]>0)) or (r['q_minus']==0 and np.any(arrays['helicity'][m]<0)):raise ValueError(f'{name}: event in zero-exposure state')
+    events=dict(runnum=arrays['runnum'],evnum=arrays['evnum'],phi=arrays['phi2'],h=arrays['helicity'],pb=arrays['beam_pol'],pt=np.array([records[int(r)]['pt'] for r in arrays['runnum']]),bin=arrays['analysis_bin'])
+    for suffix,branch in [('b','B'),('c','C'),('v','V'),('w','W')]:events['r'+suffix]=arrays['Dep'+branch]/arrays['DepA']
+    return dict(events=events,states=states),records
+
+
 def load(registry_path,metadata_path,dilution_path,selection_code):
     import sys
     sys.path.insert(0,str(selection_code))
     from selection import load_selected_inputs
-    import uproot
     registry=load_selected_inputs(registry_path)
     dilution=json.loads(Path(dilution_path).read_text())
     if dilution['cutset_id']!=registry['cutset_id']:raise ValueError('Dilution and selected data have different cut sets')
@@ -63,29 +84,14 @@ def load(registry_path,metadata_path,dilution_path,selection_code):
     if set(df)!=set(range(1,25)) or any(not 0<f<1 or not 0<s<1 for f,s in df.values()):raise ValueError('Need 24 finite physical dilution factors with symmetric statistical uncertainties')
     rows=read_rows(metadata_path);groups={};audit={}
     for name in PERIODS:
-        item=registry['files'][name]
-        with uproot.open(item['path']) as f:
-            report=json.loads(str(f['selection_manifest']))
-            if report['partial'] or report['read_rows']!=report['source_entries']:raise ValueError(name+': incomplete export')
-            arrays=f[registry['tree']].arrays(['runnum','evnum','analysis_bin','phi2','helicity','beam_pol','target_pol','DepA','DepB','DepC','DepV','DepW'],library='np')
-        states,records=states_for(name,sorted(map(int,report['runs'])),rows)
-        if not all(np.all(np.isfinite(a)) for a in arrays.values()):raise ValueError(name+': nonfinite event input')
-        if np.any(arrays['DepA']<=0):raise ValueError(name+': nonpositive DepA')
-        if np.any(~np.isin(arrays['helicity'],[-1,1])):raise ValueError(name+': invalid helicity')
-        if np.any((arrays['phi2']<0)|(arrays['phi2']>2*np.pi+1e-8)):raise ValueError(name+': phi2 is not radians')
-        for run in np.unique(arrays['runnum']):
-            m=arrays['runnum']==run;r=records[int(run)]
-            if not np.allclose(arrays['beam_pol'][m],r['pb'],atol=1e-8,rtol=0):raise ValueError(f'{name}: beam polarization mismatch for {run}')
-            if not np.allclose(arrays['target_pol'][m],r['pt'],atol=5e-4,rtol=0):raise ValueError(f'{name}: target polarization mismatch for {run}')
-            if (r['q_plus']==0 and np.any(arrays['helicity'][m]>0)) or (r['q_minus']==0 and np.any(arrays['helicity'][m]<0)):raise ValueError(f'{name}: event in zero-exposure state')
-        events=dict(runnum=arrays['runnum'],evnum=arrays['evnum'],phi=arrays['phi2'],h=arrays['helicity'],pb=arrays['beam_pol'],pt=np.array([records[int(r)]['pt'] for r in arrays['runnum']]),bin=arrays['analysis_bin'])
-        for suffix,branch in [('b','B'),('c','C'),('v','V'),('w','W')]:events['r'+suffix]=arrays['Dep'+branch]/arrays['DepA']
-        groups[name]=dict(events=events,states=states)
-        pairs=np.rec.fromarrays([arrays['runnum'],arrays['evnum']])
+        group,records=read_selected_group(name,registry,rows)
+        groups[name]=group
+        events=group['events']
+        pairs=np.rec.fromarrays([events['runnum'],events['evnum']])
         audit[name]=dict(source_runs=len(records),source_run_numbers=sorted(records),rows=len(pairs),unique_events=len(np.unique(pairs)),
           charge=sum(r['q_plus']+r['q_minus'] for r in records.values()),
           charge_assumption='Qplus=Qminus=total/2 (user-authorized RGB assumption)' if name.startswith('RGB') else 'Measured helicity charges, RGC raw sign equals stored analysis sign',
-          bin_counts=np.bincount(arrays['analysis_bin'],minlength=25)[1:25].tolist())
+          bin_counts=np.bincount(events['bin'],minlength=25)[1:25].tolist())
     identity=dict(cutset_id=registry['cutset_id'],metadata_sha256=hashlib.sha256(Path(metadata_path).read_bytes()).hexdigest(),
       dilution_sha256=hashlib.sha256(Path(dilution_path).read_bytes()).hexdigest(),
       files={n:dict(path=registry['files'][n]['path'],size=Path(registry['files'][n]['path']).stat().st_size,mtime=Path(registry['files'][n]['path']).stat().st_mtime_ns) for n in PERIODS})
