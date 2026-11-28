@@ -33,15 +33,24 @@ def book():
     return {name: np.zeros((9, 2, len(GRID)), dtype=np.int64) for name, *_ in AXES}
 
 
-def accumulate(histograms, arrays, records, name, metadata):
+def projection_mask(arrays):
     keep = ((arrays['fiducial_status'] == 3) & (arrays['detector2'] == 1)
             & np.isin(arrays['detector1'], (1, 2)) & (arrays['Q2'] > 1.5)
-            & (arrays['W'] >= 2) & (arrays['y'] <= .8)
-            & (arrays['DepA'] > 0) & np.isin(arrays['helicity'], (-1, 1)))
+            & (arrays['W'] >= 2) & (arrays['y'] <= .8))
     for branch in BRANCHES:
         keep &= np.isfinite(arrays[branch])
-    a = {key: value[keep] for key, value in arrays.items()}
-    if not len(a['x']):
+    return keep
+
+
+def accumulate(histograms, arrays, records, name, metadata, run_histograms=None):
+    valid = (arrays['DepA'] > 0) & np.isin(arrays['helicity'], (-1, 1))
+    for branch in ('runnum', 'phi2', 'beam_pol', 'DepA', 'DepW'):
+        valid &= np.isfinite(arrays[branch])
+    valid &= np.isfinite(arrays['DepW']/np.where(valid, arrays['DepA'], 1.))
+    if run_histograms is None:
+        valid &= projection_mask(arrays)
+    a = {key: value[valid] for key, value in arrays.items()}
+    if not len(a['runnum']):
         return 0
     runs, run_index = np.unique(a['runnum'], return_inverse=True)
     unseen = [int(run) for run in runs if int(run) not in records]
@@ -62,6 +71,18 @@ def accumulate(histograms, arrays, records, name, metadata):
         raise ValueError('Beam-spin sensitivity outside the histogram grid')
     observed = np.rint(sensitivity*h/STEP).astype(int)+HALF_GRID
     expected = np.rint(sensitivity*(qp-qm)/(qp+qm)/STEP).astype(int)+HALF_GRID
+    if run_histograms is not None:
+        order = np.argsort(run_index, kind='stable')
+        boundaries = np.r_[0, np.cumsum(np.bincount(run_index))]
+        for run, lo, hi in zip(runs, boundaries[:-1], boundaries[1:]):
+            run = int(run)
+            if run not in run_histograms:
+                run_histograms[run] = np.zeros((2, len(GRID)), dtype=np.int64)
+            for column, index in enumerate((observed, expected)):
+                run_histograms[run][column] += np.bincount(index[order[lo:hi]], minlength=len(GRID))
+    keep = projection_mask(a)
+    a = {key: value[keep] for key, value in a.items()}
+    observed, expected = observed[keep], expected[keep]
     missing_energy = a['beam_energy']+MN
     for branch, mass in [('e_p', ME), ('p1_p', MP), ('p2_p', MPI)]:
         missing_energy -= np.hypot(a[branch], mass)
@@ -123,16 +144,77 @@ def render(output, results):
     plt.close(fig)
 
 
+def resolve_inputs(source, input_root, config):
+    """Resolve all loose ROOT paths before starting the expensive scan."""
+    names = [name for periods in TARGETS.values() for name in periods]
+    if source is None:
+        paths = {name: input_root/config['files'][name] for name in names}
+        tree = config['tree']
+    else:
+        import uproot
+        from selection import load_selected_inputs
+
+        registry = load_selected_inputs(source/'channel_selection/selected_inputs.json',
+                                        verify_files=False)
+        tree = registry['tree']
+        paths = {}
+        for name in names:
+            with uproot.open(registry['files'][name]['path']) as root:
+                manifest = json.loads(str(root['selection_manifest']))
+            original = manifest['source']
+            candidates = [Path(original['path'])]
+            if input_root is not None:
+                candidates.extend([input_root/candidates[0].name, input_root/config['files'][name]])
+            for candidate in candidates:
+                if candidate.is_file():
+                    stat = candidate.stat()
+                    if (stat.st_size, stat.st_mtime_ns) == (original['size'], original['mtime_ns']):
+                        paths[name] = candidate
+                        break
+            else:
+                raise FileNotFoundError(f'{name}: no loose ROOT file matching nominal provenance. '
+                                        f'Checked {", ".join(map(str, candidates))}')
+    missing = [str(path) for path in paths.values() if not path.is_file()]
+    if missing:
+        raise FileNotFoundError('Missing loose ROOT files: '+', '.join(missing))
+    return tree, paths
+
+
+def render_runs(output, runs):
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(3, 1, figsize=(12, 8), layout='constrained')
+    for ax, (target, periods) in zip(axes, TARGETS.items()):
+        for color, period in zip(('tab:blue', 'tab:orange', 'tab:green'), periods):
+            fits = [r for r in runs[period] if r['status'] == 'valid']
+            ax.errorbar([r['run'] for r in fits], [r['value'] for r in fits],
+                        yerr=[r['stat'] for r in fits], fmt='.', color=color,
+                        markersize=4, elinewidth=.6, label=period.split('_')[1])
+        ax.axhline(0, color='.65', lw=1)
+        ax.set(title={'D2': 'RGB D₂', 'C': 'RGC carbon', 'ND3': 'RGC ND₃'}[target],
+               xlabel='Run number')
+        ax.legend(ncol=3, fontsize=8)
+    fig.supylabel(r'Effective $F_{LU}^{\sin\phi}/F_{UU}$')
+    fig.suptitle('Integrated BSA by run · loose ROOT sample')
+    fig.savefig(output/'loose_bsa_by_run.png', dpi=300)
+    plt.close(fig)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--input-root', required=True, type=Path, help='Directory of original loose ROOT files')
+    p.add_argument('--source', type=Path, help='Completed analysis holding the selected-file provenance')
+    p.add_argument('--input-root', type=Path, help='Loose ROOT directory or fallback for relocated files')
     p.add_argument('--output', required=True, type=Path, help='Preliminary release directory')
     p.add_argument('--run-info', type=Path, default=BASE/'imports/clas12_run_info_ND3_source.csv')
     args = p.parse_args()
+    if args.source is None and args.input_root is None:
+        p.error('Supply --source or --input-root')
     import uproot
 
     metadata = read_rows(args.run_info)
     config = json.loads((BASE/'imports/datasets.json').read_text())
+    tree_name, paths = resolve_inputs(args.source, args.input_root, config)
+    run_results = {}
     output = study_dir(args.output, 'loose_bsa')
     results = dict(edges={k: np.linspace(lo, hi, 10).tolist() for k, lo, hi, _ in AXES},
                    fits={k: {} for k, *_ in AXES}, sources={},
@@ -142,20 +224,27 @@ def main():
     for target, periods in TARGETS.items():
         hist = book()
         for name in periods:
-            path = args.input_root/config['files'][name]
+            path = paths[name]
+            run_histograms = {}
             records = {}
             print(f'Scanning {name}', flush=True)
             entries = 0
             with uproot.open(path) as root:
-                tree = root[config['tree']]
+                tree = root[tree_name]
                 for arrays in tree.iterate(BRANCHES, library='np', step_size='100 MB'):
-                    entries += accumulate(hist, arrays, records, name, metadata)
+                    entries += accumulate(hist, arrays, records, name, metadata, run_histograms)
+            run_results[name] = [dict(run=run, **fit_histogram(h))
+                                 for run, h in sorted(run_histograms.items())]
             results['sources'][name] = dict(path=str(path), combinations=entries)
             print(f'{name}: {entries:,} combinations before exclusivity cuts', flush=True)
         for axis, *_ in AXES:
             results['fits'][axis][target] = [fit_histogram(h) for h in hist[axis]]
     save(output/'loose_bsa.json', results)
     render(output, results)
+    save(output/'loose_bsa_by_run.json', dict(
+        selection='All loose ROOT combinations with usable helicity, polarization and depolarization inputs',
+        fit_model=results['fit_model'], periods=run_results))
+    render_runs(output, run_results)
 
 
 if __name__ == '__main__':
