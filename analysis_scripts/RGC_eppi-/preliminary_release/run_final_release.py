@@ -116,14 +116,14 @@ def main():
     internal.mkdir(exist_ok=True)
     save(internal/'rgb_fit_comparison.json', comparisons)
     plot_rgb_comparison(internal, comparisons)
-    diagnostics = out/'exclusivity'
-    diagnostics.mkdir(exist_ok=True)
+    exclusivity_dir = out/'exclusivity'
+    exclusivity_dir.mkdir(exist_ok=True)
     from selection import load_selected_inputs
     registry = load_selected_inputs(source/'channel_selection/selected_inputs.json')
     cut_file = Path(registry['cut_file'])
-    shutil.copy2(cut_file, diagnostics/cut_file.name)
+    shutil.copy2(cut_file, exclusivity_dir/cut_file.name)
     for image in sorted((cut_file.parent/'fits').glob('*/*.png')):
-        destination = diagnostics/image.parent.name
+        destination = exclusivity_dir/image.parent.name
         destination.mkdir(exist_ok=True)
         shutil.copy2(image, destination/image.name)
     rows = list(fine)
