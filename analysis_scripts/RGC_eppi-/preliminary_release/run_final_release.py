@@ -6,6 +6,7 @@ import csv
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 import sys
 
@@ -78,6 +79,10 @@ def main():
     p.add_argument('--workers', type=int, default=4)
     p.add_argument('--replicas', type=int, default=2000)
     p.add_argument('--refresh-plots', action='store_true', help='Reuse saved release fits and dilution; rerun internal diagnostics')
+    p.add_argument('--loose-input-root', type=Path,
+                   help='Also run the pre-exclusivity BSA study from these loose ROOT files')
+    p.add_argument('--exclusivity-work', type=Path,
+                   help='Also run the 1σ and 3σ study using this scratch directory')
     a = p.parse_args()
     if a.workers < 1 or a.replicas < 2:
         p.error('Require positive workers and at least two replicas')
@@ -97,6 +102,7 @@ def main():
         plot(out, rows, provenance['projections'], source)
         diagnostics(source, out, a.run_info, provenance['projections'], rows,
                     provenance['identity'])
+        run_additional_studies(a, source, out)
         return
     groups, _, audit, identity = load(
         source/'channel_selection/selected_inputs.json', a.run_info,
@@ -162,6 +168,21 @@ def main():
         writer.writerows(rows)
     plot(out, rows, projections, source)
     diagnostics(source, out, a.run_info, projections, rows, identity, groups)
+    run_additional_studies(a, source, out)
+
+
+def run_additional_studies(args, source, out):
+    run_info = ['--run-info', str(args.run_info.resolve())]
+    if args.loose_input_root is not None:
+        subprocess.run([sys.executable, str(HERE/'loose_bsa.py'),
+                        '--input-root', str(args.loose_input_root.resolve()),
+                        '--output', str(out), *run_info], check=True)
+    if args.exclusivity_work is not None:
+        subprocess.run([sys.executable, str(HERE/'exclusivity_systematic.py'),
+                        '--source', str(source), '--release', str(out),
+                        '--work', str(args.exclusivity_work.resolve()),
+                        '--workers', str(args.workers), '--replicas', str(args.replicas),
+                        *run_info], check=True)
 
 
 def plot_rgb_comparison(output, comparisons):
@@ -191,7 +212,6 @@ def plot_rgb_comparison(output, comparisons):
     axes.flat[0].legend(fontsize=9)
     fig.supxlabel(r"$-t'$ (GeV$^2$)")
     fig.supylabel(r'$F_{LU}^{\sin\phi}/F_{UU}$')
-    fig.suptitle(r'RGB $\pi^-$ fit-method comparison')
     fig.savefig(output/'rgb_fit_comparison.png', dpi=300)
     plt.close(fig)
 
