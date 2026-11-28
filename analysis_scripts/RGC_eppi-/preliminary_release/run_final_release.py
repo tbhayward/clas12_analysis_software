@@ -90,7 +90,7 @@ def main():
         provenance = json.loads((out/'provenance.json').read_text())
         plot(out, rows, provenance['projections'], source)
         diagnostics(source, out, a.run_info, provenance['projections'], rows,
-                    provenance['identity'], replicas=a.replicas)
+                    provenance['identity'])
         return
     groups, _, audit, identity = load(
         source/'channel_selection/selected_inputs.json', a.run_info,
@@ -156,7 +156,7 @@ def main():
         writer.writeheader()
         writer.writerows(rows)
     plot(out, rows, projections, source)
-    diagnostics(source, out, a.run_info, projections, rows, identity, groups, replicas=a.replicas)
+    diagnostics(source, out, a.run_info, projections, rows, identity, groups)
 
 
 def plot_rgb_comparison(output, comparisons):
@@ -306,7 +306,7 @@ def plot(out, rows, projections, source):
             plt.close(fig)
 
 
-def diagnostics(source, out, run_info, projections, rows, identity, groups=None, replicas=2000):
+def diagnostics(source, out, run_info, projections, rows, identity, groups=None):
     import matplotlib.pyplot as plt
     import uproot
     from kinematics import ME, MP, MPI, track, mass2
@@ -431,36 +431,28 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None,
     plt.close(fig)
 
 
-    mass_cut_study(source, out, registry, groups, projections, checks, replicas)
+    mass_cut_study(source, out, registry, groups, projections, checks)
 
 
-def mass_cut_study(source, out, registry, groups, projections, nominal_rgb, replicas):
+def mass_cut_study(source, out, registry, groups, projections, nominal_rgb):
     import matplotlib.pyplot as plt
     import uproot
     from kinematics import ME, MP, MPI, track, mass2
 
-    material = json.loads((source/'dilution_factor/method1.json').read_text())
-    if material['cutset_id'] != registry['cutset_id']:
-        raise ValueError('Material counts and selected events have different cut sets')
-    inputs = {item['dataset']: item for item in material['inputs']}
     selected = [{}, {}, {}, {}]
     columns = ['beam_energy','analysis_bin','runnum','evnum'] + [
         f'{particle}_{field}' for particle in ('e','p1','p2') for field in ('p','theta','phi')]
-    for name in sorted(set(inputs) | set(groups)):
+    for name in sorted(groups):
         with uproot.open(registry['files'][name]['path']) as root:
             a = root[registry['tree']].arrays(columns,library='np')
         electron, proton, pion = (track(a,key,m) for key,m in [('e',ME),('p1',MP),('p2',MPI)])
         missing = -(electron+proton+pion)[:,1:]
         missing[:,2] += np.sqrt(a['beam_energy']**2-ME**2)
         positive = np.column_stack((np.sqrt(MPI**2+(missing**2).sum(axis=1)),missing))
-        bins = a['analysis_bin']
-        if name in inputs and np.bincount(bins,minlength=25)[1:25].tolist() != inputs[name]['selected_counts']:
-            raise ValueError(f'{name}: material count mismatch')
-        if name in groups:
-            events = groups[name]['events']
-            for branch,key in [('analysis_bin','bin'),('runnum','runnum'),('evnum','evnum')]:
-                if not np.array_equal(a[branch],events[key]):
-                    raise ValueError(f'{name}: event alignment mismatch')
+        events = groups[name]['events']
+        for branch,key in [('analysis_bin','bin'),('runnum','runnum'),('evnum','evnum')]:
+            if not np.array_equal(a[branch],events[key]):
+                raise ValueError(f'{name}: event alignment mismatch')
         for index, (target, partner, threshold, below) in enumerate(zip(selected,(proton,pion,proton,pion),(1.12,1.1,1.12,1.1),(True,False,False,True))):
             squared = mass2(positive+partner)
             keep = np.isfinite(squared) & (squared >= 0)
@@ -468,7 +460,7 @@ def mass_cut_study(source, out, registry, groups, projections, nominal_rgb, repl
                 keep &= (squared < threshold**2) if below else (squared > threshold**2)
             else:
                 keep &= (squared <= threshold**2) if below else (squared >= threshold**2)
-            target[name] = keep if name in groups else np.bincount(bins[keep],minlength=25)[1:25]
+            target[name] = keep
 
     fig, axes = plt.subplots(2,2,figsize=(12,8),layout='constrained')
     results = {}
@@ -478,31 +470,27 @@ def mass_cut_study(source, out, registry, groups, projections, nominal_rgb, repl
         members, edges = projections[axis]
         edges = np.asarray(edges)
         nominal_rgc = json.loads((out/f'fits_{axis}.json').read_text())
-        samples = []
-        for masks in (selected[col], selected[col+2]):
-            restricted = {name: dict(events={k:v[masks[name]] for k,v in group['events'].items()},
-                                      states=group['states']) for name,group in groups.items()}
-            counts = []
-            for name,item in inputs.items():
-                fine = (np.bincount(restricted[name]['events']['bin'],minlength=25)[1:25]
-                        if name in groups else masks[name])
-                counts.append(dict(item,selected_counts=[sum(int(fine[b-1]) for b in ids) for ids in members]))
-            samples.append((restricted, counts))
+        dilution_rows = json.loads((out/f'dilution_{axis}.json').read_text())['bins']
+        nominal_dilution = {row['bin']: row for row in dilution_rows}
+        samples = [
+            {name: dict(events={k:v[masks[name]] for k,v in group['events'].items()},
+                        states=group['states']) for name,group in groups.items()}
+            for masks in (selected[col], selected[col+2])
+        ]
         results[axis] = []
         for i, ids in enumerate(members):
-            dilution = None
             cuts = {}
             for row, (scope,names,nominal) in enumerate((
                 ('RGB',PERIODS[:3],nominal_rgb[axis][i]),('RGC',PERIODS[3:],nominal_rgc[i])
             )):
                 fits_by_cut = []
-                for restricted, counts in samples:
+                for restricted in samples:
                     dilution = None
                     try:
                         sample = slices(restricted,names,ids)
                         factor = (1.,0.)
                         if scope=='RGC':
-                            dilution,_ = replica_bin((dict(inputs=counts),i,replicas,20261128))
+                            dilution = nominal_dilution[i+1]
                             if not 0 < dilution['df'] < 1:
                                 raise ValueError('Dilution is outside the physical interval')
                             factor = (dilution['df'],dilution['stat_std'])
@@ -510,7 +498,7 @@ def mass_cut_study(source, out, registry, groups, projections, nominal_rgb, repl
                     except (ValueError,RuntimeError,np.linalg.LinAlgError) as error:
                         cut = dict(status='invalid',reason=str(error))
 
-                    fits_by_cut.append(dict(fit=cut, dilution=dilution))
+                    fits_by_cut.append(dict(fit=cut, dilution=dilution, dilution_source='nominal full sample' if scope=='RGC' else None))
                 cuts[scope] = dict(mass_cut=fits_by_cut[0], complement=fits_by_cut[1])
                 ax = axes[row,col]
                 center = (edges[i]+edges[i+1])/2
