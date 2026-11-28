@@ -5,6 +5,7 @@ import numpy as np
 
 from inputs import PERIODS, read_rows, read_selected_group
 from likelihood import fit
+from release_studies import study_dir
 
 
 def restrict(group, mask):
@@ -145,13 +146,15 @@ def carbon_check(out, registry, run_info, members, edges, rows):
 
 
 def run_background_checks(out, registry, groups, run_info, projection, rows):
-    out = out/'internal'
     members, edges = projection
-    dilution = json.loads((out.parent/'dilution_minus_tprime.json').read_text())['bins'][0]
+    dilution = json.loads((out/'dilution_minus_tprime.json').read_text())['bins'][0]
     if dilution['bin'] != 1 or not 0 < dilution['df'] < 1:
         raise ValueError('Missing physical dilution for lowest minus-tprime bin')
-    proton = proton_check(out, registry, groups, members[0], edges,
+    proton_dir = study_dir(out, 'proton_acceptance')
+    carbon_dir = study_dir(out, 'carbon')
+    proton = proton_check(proton_dir, registry, groups, members[0], edges,
                           (dilution['df'], dilution['stat_std']))
-    carbon = carbon_check(out, registry, run_info, members, edges, rows)
-    for name, result in [('proton_acceptance_lu', proton), ('carbon_lu', carbon)]:
-        (out/f'{name}.json').write_text(json.dumps(result, indent=2, allow_nan=False)+'\n')
+    carbon = carbon_check(carbon_dir, registry, run_info, members, edges, rows)
+    for directory, name, result in [(proton_dir, 'proton_acceptance_lu', proton),
+                                    (carbon_dir, 'carbon_lu', carbon)]:
+        (directory/f'{name}.json').write_text(json.dumps(result, indent=2, allow_nan=False)+'\n')

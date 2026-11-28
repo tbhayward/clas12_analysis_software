@@ -25,6 +25,7 @@ from inputs import load, PERIODS
 from kinematics import XB, TP
 from likelihood import fit, NAMES
 from joint_period_fit import replica_bin
+from release_studies import organize_existing, study_dir
 
 TP_GROUPS = ((0,), (1,), (2, 3), (4, 5))
 
@@ -83,6 +84,7 @@ def main():
     source = a.source.resolve()
     out = a.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
+    organize_existing(out)
     if a.refresh_plots:
         with (out/'measurements.csv').open() as stream:
             rows = [dict(row, bin=int(row['bin']), value=float(row['value']), stat=float(row['stat']))
@@ -112,8 +114,7 @@ def main():
             fine.append(dict(scope='RGB', axis='2D', bin=b, observable=NAMES[2],
                              value=result['values'][2], stat=result['errors'][2],
                              events=result['events']))
-    internal = out/'internal'
-    internal.mkdir(exist_ok=True)
+    internal = study_dir(out, 'maggie')
     save(internal/'rgb_fit_comparison.json', comparisons)
     plot_rgb_comparison(internal, comparisons)
     exclusivity_dir = out/'exclusivity'
@@ -252,6 +253,7 @@ def plot(out, rows, projections, source):
         for j, (ax, name) in enumerate(zip(axes.flat, NAMES[2:])):
             points(ax, [r for r in rows if r['axis']==axis and r['observable']==name], centers)
             ax.set(ylabel=labels[j], xlim=((.1,.6) if axis=='xB' else (0,1.2)), ylim=(-.4,.4) if j<3 else (-.4,1), xlabel=r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)")
+        axes[0, 2].tick_params(axis="x", labelbottom=True)
         axes.flat[-1].set_visible(False)
         fig.suptitle(r'RGC polarized ND$_3$')
         mark(fig)
@@ -312,8 +314,8 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
     from kinematics import ME, MP, MPI, track, mass2
     from selection import load_selected_inputs
 
-    internal = out/'internal'
-    internal.mkdir(exist_ok=True)
+    internal = study_dir(out, 'target_comparison')
+    missing_pion = study_dir(out, 'missing_pion')
     registry_path = source/'channel_selection/selected_inputs.json'
     registry = load_selected_inputs(registry_path)
     if registry['cutset_id'] != identity['cutset_id']:
@@ -412,13 +414,13 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
                          xlim=(profile_edges[i][0], profile_edges[i][-1]))
                 maps.colorbar(mesh,ax=panel,label='Fraction within kinematic slice')
         maps.suptitle(label+' selected combinations')
-        maps.savefig(internal/f'assumed_missing_pi_plus_correlations_{label}.png',dpi=300)
+        maps.savefig(missing_pion/f'assumed_missing_pi_plus_correlations_{label}.png',dpi=300)
         plt.close(maps)
     for i, row in enumerate(profile_axes):
         for axis in row:
             axis.axvline((1.232,.775)[i],color='.5',ls='--',lw=1)
     profile_axes[0,0].legend()
-    profiles.savefig(internal/'assumed_missing_pi_plus_kinematic_means.png',dpi=300)
+    profiles.savefig(missing_pion/'assumed_missing_pi_plus_kinematic_means.png',dpi=300)
     plt.close(profiles)
     axes[0].set_xlim(1,1.6)
     axes[1].set_xlim(2*MPI,2.5)
@@ -427,13 +429,16 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
         ax.axvline(resonance,color='.45',ls='--',label=resonance_label)
         ax.set(xlabel=label+' (GeV)',ylabel='Fraction of selected combinations per bin')
         ax.legend()
-    fig.savefig(internal/'assumed_missing_pi_plus.png',dpi=300)
+    fig.savefig(missing_pion/'assumed_missing_pi_plus.png',dpi=300)
     plt.close(fig)
 
 
     from lu_background_checks import run_background_checks
+    from lu_model_checks import run_common_windows, run_model_checks
 
     run_background_checks(out, registry, groups, run_info, projections['minus_tprime'], rows)
+    run_model_checks(out, groups, projections, slices, study_dir(out, "fit_model"))
+    run_common_windows(out, registry, groups, projections, slices, study_dir(out, "exclusivity"))
     plot_period_lu(out, groups, projections)
     plot_kinematic_means(out, registry, projections)
     mass_cut_study(source, out, registry, groups, projections, checks)
@@ -563,9 +568,9 @@ def mass_cut_study(source, out, registry, groups, projections, nominal_rgb):
             ax.legend(unique.values(),unique.keys(),fontsize=7,ncol=2,
                       loc='upper center',bbox_to_anchor=(.5,-.17),frameon=False)
             results[axis][0].setdefault('subset_comparison', {})[scope] = summary
-    fig.savefig(out/'internal/assumed_missing_pi_plus_mass_cut_fits.png',dpi=300)
+    fig.savefig(study_dir(out, 'missing_pion')/'assumed_missing_pi_plus_mass_cut_fits.png',dpi=300)
     plt.close(fig)
-    save(out/'internal/assumed_missing_pi_plus_mass_cut_fits.json',results)
+    save(study_dir(out, 'missing_pion')/'assumed_missing_pi_plus_mass_cut_fits.json',results)
 
 
 def common_q2_lu(out, groups, projections, masks):
@@ -595,7 +600,7 @@ def common_q2_lu(out, groups, projections, masks):
                 except ValueError as exc:
                     entry[scope] = dict(status='unavailable', reason=str(exc))
             results[axis].append(entry)
-    save(out/'internal/rgb_rgc_common_q2_lu.json', dict(q2_min=1.5, projections=results))
+    save(study_dir(out, 'kinematics')/'rgb_rgc_common_q2_lu.json', dict(q2_min=1.5, projections=results))
 
 
 def plot_period_lu(out, groups, projections):
@@ -669,9 +674,9 @@ def plot_period_lu(out, groups, projections):
         panel.legend(handles, captions, ncol=2, fontsize=8, loc='lower center',
                      bbox_to_anchor=(.5, 1), frameon=False)
     axes[0].set_ylabel(r'$F_{LU}^{\sin\phi}/F_{UU}$')
-    fig.savefig(out/'internal/rgb_periods_rgc_lu.png', dpi=300)
+    fig.savefig(study_dir(out, 'period_consistency')/'rgb_periods_rgc_lu.png', dpi=300)
     plt.close(fig)
-    save(out/'internal/rgb_period_projected_fits.json', results)
+    save(study_dir(out, 'period_consistency')/'rgb_period_projected_fits.json', results)
 
 
 def plot_kinematic_means(out, registry, projections):
@@ -723,9 +728,9 @@ def plot_kinematic_means(out, registry, projections):
                 panel.set_ylim(.1,.6)
         axes[0,0].legend()
         fig.supxlabel(r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)")
-        fig.savefig(out/f'internal/rgb_rgc_kinematics_{axis}.png',dpi=300)
+        fig.savefig(study_dir(out, 'kinematics')/f'rgb_rgc_kinematics_{axis}.png',dpi=300)
         plt.close(fig)
-    save(out/'internal/rgb_rgc_kinematic_means.json',table)
+    save(study_dir(out, 'kinematics')/'rgb_rgc_kinematic_means.json',table)
 
 
 if __name__ == '__main__':

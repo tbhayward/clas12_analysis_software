@@ -47,7 +47,9 @@ class ConditionalLikelihood:
         return np.sum(self.average/d[:,None]-self.observed/n[:,None],axis=0)
 
 
-def fit(groups,dilution,starts=3,fixed_uu=None):
+def fit(groups,dilution,starts=3,fixed_uu=None,*,lu_only=False):
+    if lu_only and fixed_uu is None:
+        fixed_uu=(0.,0.)
     target=any(np.any(g['events']['pt']!=0) for g in groups)
     cost=ConditionalLikelihood(groups,target)
     seeds=[np.array([0,0,.05,.01,.01,.01,.01]),np.array([.3,-.15,.08,-.01,.01,.01,-.01]),np.array([-.3,.15,-.05,.01,-.01,-.01,.01])]
@@ -61,9 +63,12 @@ def fit(groups,dilution,starts=3,fixed_uu=None):
     for seed in seeds[:starts]:
         seed=seed.copy()
         if fixed_uu is not None:seed[:2]=fixed_uu
+        if lu_only:seed[3:]=0.
         m=Minuit(cost,*seed[:cost.npar],name=NAMES[:cost.npar],grad=cost.gradient)
         m.errordef=.5;m.strategy=1
         if fixed_uu is not None:m.fixed[0]=True;m.fixed[1]=True
+        if lu_only:
+            for j in range(3,cost.npar):m.fixed[j]=True
         m.migrad(ncall=4000);m.hesse()
         if not (m.valid and m.accurate):
             m.simplex(ncall=2000)
