@@ -86,6 +86,10 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     organize_existing(out)
     if a.refresh_plots:
+        maggie = study_dir(out, 'maggie')
+        comparison = maggie/'rgb_fit_comparison.json'
+        if comparison.exists():
+            plot_rgb_comparison(maggie, json.loads(comparison.read_text()))
         with (out/'measurements.csv').open() as stream:
             rows = [dict(row, bin=int(row['bin']), value=float(row['value']), stat=float(row['stat']))
                     for row in csv.DictReader(stream)]
@@ -168,8 +172,8 @@ def plot_rgb_comparison(output, comparisons):
     for i, ax in enumerate(axes.flat):
         ax.axhline(0, color='.65', lw=1)
         for method, label, marker, color, offset in (
-            ('likelihood', 'Unbinned likelihood', 'o', 'black', -.014),
-            ('chi2', r'12-bin $\chi^2$ (Maggie method)', 's', 'tab:blue', .014),
+            ('likelihood', 'Hayward', 'o', 'black', -.014),
+            ('chi2', 'Kerr', 's', 'tab:blue', .014),
         ):
             x, values, errors = [], [], []
             for comparison in comparisons[i*6:(i+1)*6]:
@@ -182,7 +186,8 @@ def plot_rgb_comparison(output, comparisons):
                 errors.append(result['errors'][2] if method == 'likelihood' else result['stat'])
             ax.errorbar(x, values, yerr=errors, fmt=marker, color=color, capsize=3,
                         label=label)
-        ax.set(title=rf'${XB[i]:.2f}<x_B<{XB[i+1]:.2f}$', ylim=(-.4, .4))
+        ax.set(title=rf'${XB[i]:.2f}<x_B<{XB[i+1]:.2f}$', xlim=(0,1.2),
+               ylim=(-.2,.2), yticks=np.arange(-2,3)/10)
     axes.flat[0].legend(fontsize=9)
     fig.supxlabel(r"$-t'$ (GeV$^2$)")
     fig.supylabel(r'$F_{LU}^{\sin\phi}/F_{UU}$')
@@ -341,7 +346,7 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
         ax.errorbar([centers[r['bin']-1] for r in rgc], [r['value'] for r in rgc],
                     yerr=[r['stat'] for r in rgc],fmt='o',color='black',capsize=3,label='RGC')
         ax.axhline(0,color='.65',lw=1)
-        ax.set(xlim=((.1,.6) if axis=='xB' else (0,1.2)),ylim=(-.4,.4),
+        ax.set(xlim=((.1,.6) if axis=='xB' else (0,1.2)),ylim=(-.2,.3), yticks=np.arange(-2,4)/10,
                xlabel=r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)")
         ax.legend()
     axes[0].set_ylabel(r'$F_{LU}^{\sin\phi}/F_{UU}$')
@@ -438,7 +443,7 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
 
     run_background_checks(out, registry, groups, run_info, projections['minus_tprime'], rows)
     run_model_checks(out, groups, projections, slices, study_dir(out, "fit_model"))
-    run_common_windows(out, registry, groups, projections, slices, study_dir(out, "exclusivity"))
+    run_common_windows(out, registry, groups, projections, slices, study_dir(out, "exclusivity"), checks, rows)
     plot_period_lu(out, groups, projections)
     plot_kinematic_means(out, registry, projections)
     mass_cut_study(source, out, registry, groups, projections, checks)

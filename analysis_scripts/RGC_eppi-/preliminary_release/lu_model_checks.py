@@ -67,7 +67,7 @@ def run_model_checks(out, groups, projections, slices, directory):
     (directory/'lu_model_sensitivity.json').write_text(json.dumps(results, indent=2, allow_nan=False)+'\n')
 
 
-def run_common_windows(out, registry, groups, projections, slices, directory):
+def run_common_windows(out, registry, groups, projections, slices, directory, nominal_rgb, rows):
     """Refit on the intersection of all five nominal exclusivity windows."""
     import uproot
 
@@ -125,3 +125,39 @@ def run_common_windows(out, registry, groups, projections, slices, directory):
             results[axis].append(entry)
     result = dict(common_windows=windows, projections=results)
     (directory/'common_exclusivity_lu.json').write_text(json.dumps(result, indent=2, allow_nan=False)+'\n')
+    plot_exclusivity_comparison(directory/'common_exclusivity_lu.png', projections, nominal_rgb, rows,
+                                [('Common windows', results)])
+
+
+def plot_exclusivity_comparison(path, projections, nominal_rgb, rows, variations):
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(2, 2, figsize=(11, 7), sharey=True, layout='constrained')
+    for col, (axis, (_, edges)) in enumerate(projections.items()):
+        centers = (np.asarray(edges[:-1]) + edges[1:])/2
+        for row, scope in enumerate(('RGB', 'RGC')):
+            ax = axes[row, col]
+            nominal = {}
+            if scope == 'RGB':
+                nominal = {i: (v['values'][2], v['errors'][2])
+                           for i, v in enumerate(nominal_rgb[axis], 1) if v['status'] == 'valid'}
+            else:
+                nominal = {r['bin']: (r['value'], r['stat']) for r in rows
+                           if r['scope'] == scope and r['axis'] == axis
+                           and r['observable'] == 'LU_sin_phi'}
+            series = [('Nominal', nominal)]
+            for label, results in variations:
+                points = {r['bin']: (r[scope]['values'][2], r[scope]['errors'][2])
+                          for r in results[axis] if r[scope]['status'] == 'valid'}
+                series.append((label, points))
+            for (label, points), offset, marker in zip(series, (0., -.015, .015), ('o', 's', '^')):
+                ax.errorbar([centers[b-1]+offset for b in points], [v[0] for v in points.values()],
+                            yerr=[v[1] for v in points.values()], fmt=marker, capsize=3, label=label)
+            ax.axhline(0, color='.7', lw=1)
+            ax.set(title=scope, xlim=(.1,.6) if axis=='xB' else (0,1.2), ylim=(-.2,.3),
+                   xlabel=r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)")
+            if col == 0:
+                ax.set_ylabel(r'$F_{LU}^{\sin\phi}/F_{UU}$')
+            ax.legend(fontsize=8)
+    fig.savefig(path, dpi=300)
+    plt.close(fig)
