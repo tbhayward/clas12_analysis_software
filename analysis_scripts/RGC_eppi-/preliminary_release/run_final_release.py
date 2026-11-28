@@ -90,7 +90,7 @@ def main():
         provenance = json.loads((out/'provenance.json').read_text())
         plot(out, rows, provenance['projections'], source)
         diagnostics(source, out, a.run_info, provenance['projections'], rows,
-                    provenance['identity'])
+                    provenance['identity'], replicas=a.replicas)
         return
     groups, _, audit, identity = load(
         source/'channel_selection/selected_inputs.json', a.run_info,
@@ -156,7 +156,7 @@ def main():
         writer.writeheader()
         writer.writerows(rows)
     plot(out, rows, projections, source)
-    diagnostics(source, out, a.run_info, projections, rows, identity, groups)
+    diagnostics(source, out, a.run_info, projections, rows, identity, groups, replicas=a.replicas)
 
 
 def plot_rgb_comparison(output, comparisons):
@@ -306,7 +306,7 @@ def plot(out, rows, projections, source):
             plt.close(fig)
 
 
-def diagnostics(source, out, run_info, projections, rows, identity, groups=None):
+def diagnostics(source, out, run_info, projections, rows, identity, groups=None, replicas=2000):
     import matplotlib.pyplot as plt
     import uproot
     from kinematics import ME, MP, MPI, track, mass2
@@ -429,6 +429,103 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
         ax.legend()
     fig.savefig(internal/'assumed_missing_pi_plus.png',dpi=300)
     plt.close(fig)
+
+
+    mass_cut_study(source, out, registry, groups, projections, checks, replicas)
+
+
+def mass_cut_study(source, out, registry, groups, projections, nominal_rgb, replicas):
+    import matplotlib.pyplot as plt
+    import uproot
+    from kinematics import ME, MP, MPI, track, mass2
+
+    material = json.loads((source/'dilution_factor/method1.json').read_text())
+    if material['cutset_id'] != registry['cutset_id']:
+        raise ValueError('Material counts and selected events have different cut sets')
+    inputs = {item['dataset']: item for item in material['inputs']}
+    selected = [{}, {}]
+    columns = ['beam_energy','analysis_bin','runnum','evnum'] + [
+        f'{particle}_{field}' for particle in ('e','p1','p2') for field in ('p','theta','phi')]
+    for name in sorted(set(inputs) | set(groups)):
+        with uproot.open(registry['files'][name]['path']) as root:
+            a = root[registry['tree']].arrays(columns,library='np')
+        electron, proton, pion = (track(a,key,m) for key,m in [('e',ME),('p1',MP),('p2',MPI)])
+        missing = -(electron+proton+pion)[:,1:]
+        missing[:,2] += np.sqrt(a['beam_energy']**2-ME**2)
+        positive = np.column_stack((np.sqrt(MPI**2+(missing**2).sum(axis=1)),missing))
+        bins = a['analysis_bin']
+        if name in inputs and np.bincount(bins,minlength=25)[1:25].tolist() != inputs[name]['selected_counts']:
+            raise ValueError(f'{name}: material count mismatch')
+        if name in groups:
+            events = groups[name]['events']
+            for branch,key in [('analysis_bin','bin'),('runnum','runnum'),('evnum','evnum')]:
+                if not np.array_equal(a[branch],events[key]):
+                    raise ValueError(f'{name}: event alignment mismatch')
+        for target, partner, threshold, below in zip(selected,(proton,pion),(1.12,1.1),(True,False)):
+            squared = mass2(positive+partner)
+            keep = np.isfinite(squared) & (squared >= 0)
+            keep &= squared < threshold**2 if below else squared > threshold**2
+            target[name] = keep if name in groups else np.bincount(bins[keep],minlength=25)[1:25]
+
+    fig, axes = plt.subplots(2,2,figsize=(12,8),layout='constrained')
+    results = {}
+    titles = (r'$M(p\pi^+_{\rm assumed})<1.12$ GeV', r'$M(\pi^-\pi^+_{\rm assumed})>1.10$ GeV')
+    for col, (axis, masks) in enumerate(zip(('xB','minus_tprime'),selected)):
+        members, edges = projections[axis]
+        edges = np.asarray(edges)
+        nominal_rgc = json.loads((out/f'fits_{axis}.json').read_text())
+        restricted = {name: dict(events={k:v[masks[name]] for k,v in group['events'].items()},
+                                  states=group['states']) for name,group in groups.items()}
+        counts = []
+        for name,item in inputs.items():
+            fine = (np.bincount(restricted[name]['events']['bin'],minlength=25)[1:25]
+                    if name in groups else masks[name])
+            counts.append(dict(item,selected_counts=[sum(int(fine[b-1]) for b in ids) for ids in members]))
+        results[axis] = []
+        for i, ids in enumerate(members):
+            dilution = None
+            cuts = {}
+            for row, (scope,names,nominal) in enumerate((
+                ('RGB',PERIODS[:3],nominal_rgb[axis][i]),('RGC',PERIODS[3:],nominal_rgc[i])
+            )):
+                try:
+                    sample = slices(restricted,names,ids)
+                    factor = (1.,0.)
+                    if scope=='RGC':
+                        dilution,_ = replica_bin((dict(inputs=counts),i,replicas,20261128))
+                        if not 0 < dilution['df'] < 1:
+                            raise ValueError('Dilution is outside the physical interval')
+                        factor = (dilution['df'],dilution['stat_std'])
+                    cut = fit(sample,factor,fixed_uu=(0.,0.))
+                except (ValueError,RuntimeError,np.linalg.LinAlgError) as error:
+                    cut = dict(status='invalid',reason=str(error))
+                cuts[scope] = cut
+                ax = axes[row,col]
+                center = (edges[i]+edges[i+1])/2
+                width = edges[i+1]-edges[i]
+                for j, label, color in ([(2,'LU','tab:blue')] if row==0 else
+                                         [(2,'LU','tab:blue'),(3,'UL','tab:orange')]):
+                    for mode, result, marker, shift in (
+                        ('Nominal',nominal,'o',-.035),('Mass cut',cut,'s',.035)):
+                        if result['status']=='valid':
+                            offset = shift + (.065 if j==3 else 0)
+                            ax.errorbar(center+offset*width,result['values'][j],yerr=result['errors'][j],
+                                        fmt=marker,mfc='white' if mode=='Nominal' else color,
+                                        color=color,capsize=3,label=f'{label} {mode}')
+            results[axis].append(dict(bin=i+1, fine_bins=ids, dilution=dilution, fits=cuts))
+        for row, scope in enumerate(('RGB','RGC')):
+            ax = axes[row,col]
+            ax.axhline(0,color='.65',lw=1)
+            ax.set(title=f'{scope} · {titles[col]}',ylim=(-.4,.4),
+                   xlim=(.1,.6) if col==0 else (0,1.2),
+                   xlabel=r'$x_B$' if col==0 else r"$-t'$ (GeV$^2$)",
+                   ylabel=r'$F_{LU}^{\sin\phi}/F_{UU}$' if row==0 else 'Sine structure-function ratios')
+            handles,labels = ax.get_legend_handles_labels()
+            unique = dict(zip(labels,handles))
+            ax.legend(unique.values(),unique.keys(),fontsize=8)
+    fig.savefig(out/'internal/assumed_missing_pi_plus_mass_cut_fits.png',dpi=300)
+    plt.close(fig)
+    save(out/'internal/assumed_missing_pi_plus_mass_cut_fits.json',results)
 
 
 if __name__ == '__main__':
