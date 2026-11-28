@@ -76,12 +76,22 @@ def main():
     p.add_argument('--run-info', type=Path, default=BASE/'imports/clas12_run_info_ND3_source.csv')
     p.add_argument('--workers', type=int, default=4)
     p.add_argument('--replicas', type=int, default=2000)
+    p.add_argument('--refresh-plots', action='store_true', help='Reuse saved release fits and dilution; refit only RGB projections')
     a = p.parse_args()
     if a.workers < 1 or a.replicas < 2:
         p.error('Require positive workers and at least two replicas')
     source = a.source.resolve()
     out = a.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
+    if a.refresh_plots:
+        with (out/'measurements.csv').open() as stream:
+            rows = [dict(row, bin=int(row['bin']), value=float(row['value']), stat=float(row['stat']))
+                    for row in csv.DictReader(stream)]
+        provenance = json.loads((out/'provenance.json').read_text())
+        plot(out, rows, provenance['projections'])
+        diagnostics(source, out, a.run_info, provenance['projections'], rows,
+                    provenance['identity'])
+        return
     groups, _, audit, identity = load(
         source/'channel_selection/selected_inputs.json', a.run_info,
         source/'dilution_factor/joint_period_method1.json', BASE/'channel_selection')
@@ -146,6 +156,7 @@ def main():
         writer.writeheader()
         writer.writerows(rows)
     plot(out, rows, projections)
+    diagnostics(source, out, a.run_info, projections, rows, identity, groups)
 
 
 def plot_rgb_comparison(output, comparisons):
@@ -225,7 +236,7 @@ def plot(out, rows, projections):
     for i, ax in enumerate(axes.flat):
         centers = {i*6+j+1: (TP[j]+TP[j+1])/2 for j in range(6)}
         points(ax, [r for r in rows if r['scope']=='RGB' and r['bin'] in centers], centers)
-        ax.set(ylim=(-.4,.4), ylabel=labels[0], title=rf'${XB[i]:.2f}<x_B<{XB[i+1]:.2f}$', xlabel=r"$-t'$ (GeV$^2$)")
+        ax.set(xlim=(0,1.2), ylim=(-.4,.4), ylabel=labels[0], title=rf'${XB[i]:.2f}<x_B<{XB[i+1]:.2f}$', xlabel=r"$-t'$ (GeV$^2$)")
     fig.suptitle(r'RGB deuterium · $F_{LU}^{\sin\phi}/F_{UU}$')
     mark(fig)
     fig.tight_layout()
@@ -237,7 +248,7 @@ def plot(out, rows, projections):
         fig, axes = plt.subplots(2, 3, figsize=(12, 7), sharex=True)
         for j, (ax, name) in enumerate(zip(axes.flat, NAMES[2:])):
             points(ax, [r for r in rows if r['axis']==axis and r['observable']==name], centers)
-            ax.set(ylabel=labels[j], ylim=(-.4,.4) if j<3 else (-1,1), xlabel=r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)")
+            ax.set(ylabel=labels[j], xlim=(0,.6 if axis=='xB' else 1.2), ylim=(-.4,.4) if j<3 else ((.4,1) if j==3 else (-1,1)), xlabel=r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)")
         axes.flat[-1].set_visible(False)
         fig.suptitle(r'RGC polarized ND$_3$')
         mark(fig)
@@ -251,7 +262,7 @@ def plot(out, rows, projections):
         ax.errorbar([centers[r['bin']] for r in dilution], [r['df'] for r in dilution],
                     yerr=[r['stat_std'] for r in dilution], fmt='o', color='black', capsize=3)
         ax.set(xlabel=r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)",
-               ylabel=r'Dilution factor $D_f$', ylim=(0, 1))
+               ylabel=r'Dilution factor $D_f$', ylim=(.2,.5), xlim=(0,.6 if axis=='xB' else 1.2))
         fig.tight_layout()
         fig.savefig(out/f'dilution_{axis}.png', dpi=300)
         plt.close(fig)
@@ -261,16 +272,95 @@ def plot(out, rows, projections):
             ('periods', diagnostics['periods'], r'Dilution factor $D_f$'),
             ('transfer', {'Spring 2023': diagnostics['transfer']}, 'CD₂ / CH₂ charge-normalized yield'),
         ):
-            fig, ax = plt.subplots(figsize=(6, 4), layout='constrained')
+            if suffix == 'transfer':
+                fig, (left, ax) = plt.subplots(1, 2, figsize=(10, 4), layout='constrained')
+                for item in diagnostics['inputs']:
+                    if item['dataset'] in ('RGC_spring2023_CD2','RGC_spring2023_CH2'):
+                        left.stairs(np.asarray(item['selected_counts'])/item['charge'], edges,
+                                    label=item['dataset'].rsplit('_',1)[1])
+                left.set(xlabel=xlabel, ylabel='Selected yield / charge',
+                         xlim=(0,.6 if axis=='xB' else 1.2))
+                left.legend()
+            else:
+                fig, ax = plt.subplots(figsize=(6, 4), layout='constrained')
+                ax.set_ylim(.2,.5)
             for marker, (label, values) in zip(('o','s','^'), series.items()):
                 valid = [r for r in values if r['value'] is not None and r['stat'] is not None]
-                ax.errorbar([centers[r['bin']] for r in valid],
+                shift = {'summer2022': -1, 'spring2023': 1}.get(label, 0)
+                ax.errorbar([centers[r['bin']]+shift*.07*(edges[r['bin']]-edges[r['bin']-1])
+                             for r in valid],
                             [r['value'] for r in valid], yerr=[r['stat'] for r in valid],
                             fmt=marker, capsize=3, label=label)
-            ax.set(xlabel=xlabel, ylabel=ylabel)
+            ax.set(xlabel=xlabel, ylabel=ylabel, xlim=(0,.6 if axis=='xB' else 1.2))
             ax.legend()
             fig.savefig(out/f'dilution_{axis}_{suffix}.png', dpi=300)
             plt.close(fig)
+
+
+def diagnostics(source, out, run_info, projections, rows, identity, groups=None):
+    import matplotlib.pyplot as plt
+    import uproot
+    from kinematics import ME, MP, MPI, track, mass2
+    from selection import load_selected_inputs
+
+    internal = out/'internal'
+    internal.mkdir(exist_ok=True)
+    registry_path = source/'channel_selection/selected_inputs.json'
+    registry = load_selected_inputs(registry_path)
+    if registry['cutset_id'] != identity['cutset_id']:
+        raise ValueError('Selected files and saved release use different cuts')
+    if groups is None:
+        groups, _, _, current = load(registry_path, run_info,
+            source/'dilution_factor/joint_period_method1.json', BASE/'channel_selection')
+        if current != identity:
+            raise ValueError('Current selected inputs differ from the saved release provenance')
+    fig, axes = plt.subplots(1,2,figsize=(10,4),sharey=True,layout='constrained')
+    checks = {}
+    for ax, (axis, (members, edges)) in zip(axes, projections.items()):
+        edges = np.asarray(edges)
+        centers = (edges[:-1]+edges[1:])/2
+        checks[axis] = []
+        for i, ids in enumerate(members):
+            result = fit(slices(groups, PERIODS[:3], ids), (1.,0.), fixed_uu=(0.,0.))
+            checks[axis].append(result)
+            if result['status']=='valid':
+                ax.errorbar(centers[i], result['values'][2], yerr=result['errors'][2],
+                            fmt='s', color='tab:blue', capsize=3, label='RGB' if i==0 else None)
+        rgc = [r for r in rows if r['scope']=='RGC' and r['axis']==axis and r['observable']==NAMES[2]]
+        ax.errorbar([centers[r['bin']-1] for r in rgc], [r['value'] for r in rgc],
+                    yerr=[r['stat'] for r in rgc],fmt='o',color='black',capsize=3,label='RGC')
+        ax.axhline(0,color='.65',lw=1)
+        ax.set(xlim=(0,.6 if axis=='xB' else 1.2),ylim=(-.4,.4),
+               xlabel=r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)")
+        ax.legend()
+    axes[0].set_ylabel(r'$F_{LU}^{\sin\phi}/F_{UU}$')
+    fig.savefig(internal/'rgb_rgc_lu.png',dpi=300)
+    plt.close(fig)
+    save(internal/'rgb_projected_fits.json', checks)
+
+    fig, axes = plt.subplots(1,2,figsize=(10,4),layout='constrained')
+    columns = ['beam_energy']+[f'{particle}_{field}' for particle in ('e','p1','p2')
+                               for field in ('p','theta','phi')]
+    for names, label in ((PERIODS[:3],'RGB'), (PERIODS[3:],'RGC')):
+        edges = [np.linspace(MP+MPI,2.3,101), np.linspace(2*MPI,1.8,101)]
+        counts = [np.zeros(100,dtype=int),np.zeros(100,dtype=int)]
+        for name in names:
+            with uproot.open(registry['files'][name]['path']) as root:
+                for a in root[registry['tree']].iterate(columns,library='np',step_size='32 MB'):
+                    electron, proton, pion = (track(a,p,m) for p,m in [('e',ME),('p1',MP),('p2',MPI)])
+                    missing = -(electron+proton+pion)[:,1:]
+                    missing[:,2] += np.sqrt(a['beam_energy']**2-ME**2)
+                    positive = np.column_stack((np.sqrt(MPI**2+(missing**2).sum(axis=1)),missing))
+                    for i, partner in enumerate((proton,pion)):
+                        counts[i] += np.histogram(np.sqrt(np.maximum(0,mass2(positive+partner))),edges[i])[0]
+        for ax, bins, hist in zip(axes,edges,counts):
+            ax.stairs(hist,bins,label=label)
+    for ax, label, resonance in zip(axes,(r'$M(p\pi^+_{\rm assumed})$',r'$M(\pi^-\pi^+_{\rm assumed})$'),(1.232,.775)):
+        ax.axvline(resonance,color='.45',ls='--')
+        ax.set(xlabel=label+' (GeV)',ylabel='Selected combinations')
+        ax.legend()
+    fig.savefig(internal/'assumed_missing_pi_plus.png',dpi=300)
+    plt.close(fig)
 
 
 if __name__ == '__main__':
