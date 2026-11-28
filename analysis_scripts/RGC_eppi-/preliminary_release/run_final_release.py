@@ -431,6 +431,7 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
     plt.close(fig)
 
 
+    plot_period_lu(out, groups, projections, rows)
     plot_kinematic_means(out, registry, projections)
     mass_cut_study(source, out, registry, groups, projections, checks)
 
@@ -465,7 +466,7 @@ def mass_cut_study(source, out, registry, groups, projections, nominal_rgb):
                 keep &= (squared <= threshold**2) if below else (squared >= threshold**2)
             target[name] = keep
 
-    fig, axes = plt.subplots(2,2,figsize=(12,8),layout='constrained')
+    fig, axes = plt.subplots(2,2,figsize=(12,10),layout='constrained')
     results = {}
     titles = (r'$M(p\pi^+_{\rm assumed})<1.12$ GeV', r'$M(\pi^-\pi^+_{\rm assumed})>1.10$ GeV')
     complements = (titles[0].replace('<',r'\geq '), titles[1].replace('>',r'\leq '))
@@ -552,11 +553,58 @@ def mass_cut_study(source, out, registry, groups, projections, nominal_rgb):
                 else:
                     caption = f'{label} subsets: comparison unavailable'
                 unique[caption] = Line2D([], [], linestyle='none')
-            ax.legend(unique.values(),unique.keys(),fontsize=8)
+            ax.legend(unique.values(),unique.keys(),fontsize=7,ncol=2,
+                      loc='upper center',bbox_to_anchor=(.5,-.17),frameon=False)
             results[axis][0].setdefault('subset_comparison', {})[scope] = summary
     fig.savefig(out/'internal/assumed_missing_pi_plus_mass_cut_fits.png',dpi=300)
     plt.close(fig)
     save(out/'internal/assumed_missing_pi_plus_mass_cut_fits.json',results)
+
+
+def plot_period_lu(out, groups, projections, rows):
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1,2,figsize=(11,4.5),sharey=True,layout='constrained')
+    results = {}
+    periods = zip(PERIODS[:3], ('RGB Sp19','RGB Fa19','RGB Sp20'))
+    series = list(periods) + [(None,'RGC combined')]
+    for panel, axis in zip(axes, ('xB','minus_tprime')):
+        members, edges = projections[axis]
+        edges = np.asarray(edges)
+        centers = (edges[1:]+edges[:-1])/2
+        results[axis] = {}
+        for (period,label), marker, color, offset in zip(
+            series, ('o','s','^','D'), ('tab:blue','tab:orange','tab:green','black'),
+            (-.105,-.035,.035,.105)
+        ):
+            points = []
+            if period is None:
+                points = [r for r in rows if r['scope']=='RGC' and r['axis']==axis
+                          and r['observable']==NAMES[2]]
+            else:
+                fits = []
+                for b, ids in enumerate(members, 1):
+                    events = groups[period]['events']
+                    if np.isin(events['bin'], ids).any():
+                        result = fit(slices(groups,[period],ids),(1.,0.),fixed_uu=(0.,0.))
+                    else:
+                        result = dict(status='empty')
+                    fits.append(dict(bin=b,**result))
+                    if result['status']=='valid':
+                        points.append(dict(bin=b,value=result['values'][2],stat=result['errors'][2]))
+                results[axis][period] = fits
+            bins = np.asarray([point['bin']-1 for point in points],dtype=int)
+            panel.errorbar((centers+offset*np.diff(edges))[bins],
+                           [point['value'] for point in points],yerr=[point['stat'] for point in points],
+                           fmt=marker,color=color,capsize=3,label=label)
+        panel.axhline(0,color='.65',lw=1)
+        panel.set(xlim=(.1,.6) if axis=='xB' else (0,1.2),ylim=(-.2,.2),
+                  xlabel=r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)")
+    axes[0].set_ylabel(r'$F_{LU}^{\sin\phi}/F_{UU}$')
+    axes[0].legend(ncol=2,fontsize=8,loc='upper left')
+    fig.savefig(out/'internal/rgb_periods_rgc_lu.png',dpi=300)
+    plt.close(fig)
+    save(out/'internal/rgb_period_projected_fits.json',results)
 
 
 def plot_kinematic_means(out, registry, projections):
