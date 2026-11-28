@@ -122,6 +122,8 @@ def main():
 def integrated(output, data, groups, masks, inputs, replicas):
     """Fit 12 azimuth bins per sample, using bin-averaged harmonic responses."""
     import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
+    from scipy.stats import chi2 as chi2_distribution
 
     counts = [dict(item, selected_counts=[sum(item['selected_counts'])]) for item in inputs]
     dilution, _ = replica_bin((dict(inputs=counts), 0, replicas, 20261128))
@@ -202,17 +204,38 @@ def integrated(output, data, groups, masks, inputs, replicas):
             model = design@beta
             chi2 = np.sum(((y-model)/error)**2)
             ndf = len(y)-2
-            legend = f'{label}: {beta[0]:+.3f} ± {stat[0]:.3f}, {beta[1]:+.3f} ± {stat[1]:.3f} ({chi2:.1f}/{ndf})'
-            ax.errorbar(centers[list(j)]+shift,y,yerr=error,fmt='o',color=color,label=legend)
+            ax.errorbar(centers[list(j)]+shift,y,yerr=error,fmt='o',color=color)
             ax.plot(centers[list(j)]+shift,model,color=color)
             results[observable][label] = dict(values=beta.tolist(), errors=stat.tolist(),
-                chi2=float(chi2),ndf=ndf,phi_bins=list(j))
+                covariance=cov.tolist(), chi2=float(chi2),ndf=ndf,phi_bins=list(j))
         ax.axhline(0,color='.7',lw=1)
-        ax.set(xlabel=r'$\phi$ (rad)',ylabel=f'$A_{{{observable}}}$',xlim=(0,2*np.pi))
-        ax.set_title('sin φ, sin 2φ' if k==0 else 'constant, cos φ')
-        if ax.get_legend_handles_labels()[0]:
-            ax.legend(fontsize=8)
-    fig.suptitle(r'CLAS6 and RGC $\pi^-$ • $2<W<2.6$, $1<Q^2<5$, $.10\leq x_B<.60$, $.05\leq-t^\prime<1.25$')
+        ax.set(xlabel=r'$\phi$ (rad)',ylabel=f'$A_{{{observable}}}$',xlim=(0,2*np.pi),ylim=(-1,1))
+        ax.set_title('Target spin (UL)' if k==0 else 'Beam–target spin (LL)')
+        fits = results[observable]
+        modulations = (r'$\sin\phi$',r'$\sin 2\phi$') if k==0 else ('Constant',r'$\cos\phi$')
+        legend = []
+        for j, modulation in enumerate(modulations):
+            entries = []
+            for label in ('CLAS6','RGC'):
+                result = fits[label]
+                if 'values' in result:
+                    entries.append(f"{label} {result['values'][j]:+.3f} ± {result['errors'][j]:.3f}")
+                else:
+                    entries.append(f'{label} unavailable')
+            legend.append(modulation+': '+'   |   '.join(entries))
+        if all('covariance' in fits[label] for label in ('CLAS6','RGC')):
+            delta = np.asarray(fits['CLAS6']['values'])-fits['RGC']['values']
+            covariance = np.asarray(fits['CLAS6']['covariance'])+fits['RGC']['covariance']
+            statistic = float(delta@np.linalg.solve(covariance,delta))
+            probability = float(chi2_distribution.sf(statistic,2))
+            fits['comparison'] = dict(chi2=statistic,ndf=2,p_value=probability)
+            legend.append(rf'Between samples: $\chi^2/\mathrm{{ndf}}={statistic:.2f}/2$, $p={probability:.3g}$')
+        else:
+            legend.append('Between-sample comparison unavailable')
+        ax.legend([Line2D([],[],linestyle='none') for _ in legend],legend,
+                  handlelength=0, handletextpad=0, fontsize=9)
+    fig.suptitle(r'CLAS6 and RGC $\pi^-$ • $2<W<2.6$, $1<Q^2<5$,  $0.10\leq x_B<0.60$,  $0.05\leq-t^\prime<1.25$')
+    axes[0].text(.03,.95,'CLAS6 (red)   RGC (black)',transform=axes[0].transAxes,va='top',fontsize=9)
     fig.savefig(output/'clas6_rgc_integrated_phi.png',dpi=300)
     plt.close(fig)
     (output/'integrated_phi.json').write_text(json.dumps(results,indent=2)+'\n')
@@ -241,7 +264,7 @@ def plot(output, axis, edges, rows):
             if points:
                 x,y,e = zip(*points)
                 ax.errorbar(x,y,yerr=e,fmt=marker,capsize=3,label=label)
-        ax.set(ylabel=labels[j], xlabel=r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)")
+        ax.set(ylim=(-1,1), ylabel=labels[j], xlabel=r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)")
         if ax.get_legend_handles_labels()[0]:
             ax.legend()
     fig.suptitle(r"CLAS6 and RGC $\pi^-$, $2<W<2.6$ GeV, $1<Q^2<5$ GeV$^2$")

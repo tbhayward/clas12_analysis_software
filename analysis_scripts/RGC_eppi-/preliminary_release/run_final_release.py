@@ -310,6 +310,7 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
     import matplotlib.pyplot as plt
     import uproot
     from kinematics import ME, MP, MPI, track, mass2
+    from matplotlib.colors import LogNorm
     from selection import load_selected_inputs
 
     internal = out/'internal'
@@ -386,10 +387,13 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
                 hist = correlations[i][j]
                 norm = hist.sum(axis=1,keepdims=True)
                 fraction = np.divide(hist,norm,out=np.zeros_like(hist),where=norm>0)
-                mesh = panel.pcolormesh(bins,edges[i],fraction.T,shading='flat')
-                panel.axhline((1.232,.775)[i],color='white',ls='--',lw=1)
-                panel.set(xlabel=xlabel,ylabel=mass_labels[i]+' (GeV)',
-                          xlim=(0,.6 if key=='x' else 1.2),ylim=(1,1.6) if i==0 else (2*MPI,2.2))
+                positive = np.ma.masked_less_equal(fraction, 0)
+                mesh = panel.pcolormesh(edges[i],bins,positive,shading='flat',
+                                        norm=LogNorm(vmin=1e-5,vmax=1))
+                panel.axvline((1.232,.775)[i],color='white',ls='--',lw=1)
+                panel.set(xlabel=mass_labels[i]+' (GeV)',ylabel=xlabel,
+                          xlim=(1,1.4) if i==0 else (2*MPI,2.2),
+                          ylim=(0,.6 if key=='x' else 1.2))
                 maps.colorbar(mesh,ax=panel,label='Fraction within kinematic slice')
         maps.suptitle(label+' selected combinations')
         maps.savefig(internal/f'assumed_missing_pi_plus_correlations_{label}.png',dpi=300)
