@@ -6,6 +6,36 @@ PERIODS=['RGB_spring2019_D2','RGB_fall2019_D2','RGB_spring2020_D2',
          'RGC_summer2022_ND3','RGC_fall2022_ND3','RGC_spring2023_ND3']
 
 
+# The old ROOT values for runs corrected from the NMR sign audit.
+# Fall 2022 uses the opposite NMR sign after the solenoid flip.
+LEGACY_ND3_POLARIZATION = {
+    **dict.fromkeys((
+        17058, 17059, 17060, 17061, 17063, 17065, 17227, 17229, 17230, 17231,
+        17233, 17236, 17237, 17239, 17240, 17242, 17243, 17244, 17245, 17246,
+        17248, 17249, 17252, 17253, 17254, 17255, 17258, 17261, 17262, 17263,
+    ), 0.275),
+    **dict.fromkeys((
+        17264, 17265, 17266, 17268, 17269, 17270, 17271, 17272, 17273, 17274,
+        17275, 17276, 17277, 17278, 17281, 17282, 17283, 17284, 17286, 17287,
+        17288, 17289, 17290, 17292, 17293, 17294, 17295, 17296,
+    ), -0.299),
+}
+NMR_CORRECTED_ND3_RUNS = tuple(LEGACY_ND3_POLARIZATION)
+
+def validate_target_polarization(name, runs, stored, expected):
+    """Accept the audited old values when reusing previously selected ND3 data."""
+    matches = np.isclose(stored, expected, atol=5e-4, rtol=0)
+    if name.endswith('_ND3') and not np.all(matches):
+        for old in set(LEGACY_ND3_POLARIZATION.values()):
+            legacy_runs = [run for run, value in LEGACY_ND3_POLARIZATION.items() if value == old]
+            matches |= (np.isin(runs, legacy_runs)
+                        & np.isclose(stored, old, atol=5e-4, rtol=0)
+                        & np.isclose(expected, -old, atol=5e-4, rtol=0))
+    if not np.all(matches):
+        run = np.broadcast_to(runs, np.shape(matches))[~matches].flat[0]
+        raise ValueError(f'{name}: target polarization mismatch for {run}')
+
+
 def beam_pol(run):
     # Identical to the campaign beam_pol.h, including its 0.83 fallback.
     intervals=[(6616,6783,.8453),(6142,6149,.81132),(6150,6188,.82137),
@@ -44,6 +74,9 @@ def states_for(period,runs,rows,*,unpolarized=False):
             if len(v)!=5:raise ValueError(f'{period} run {run}: expected six-column RGC row')
             qp,qm,pt=v[1:4]
         if qp<0 or qm<0 or qp+qm<=0:raise ValueError(f'{period} run {run}: nonpositive source-run exposure')
+        if (period.endswith('_ND3') and run in LEGACY_ND3_POLARIZATION
+                and pt * LEGACY_ND3_POLARIZATION[run] >= 0):
+            raise ValueError(f'{period} run {run}: use the NMR-corrected run metadata')
         if abs(pt)>1 or (unpolarized and pt!=0) or (period.startswith('RGC') and not unpolarized and pt==0):raise ValueError(f'{period} run {run}: invalid target polarization')
         pb=beam_pol(run);records[run]=dict(q_plus=qp,q_minus=qm,pt=pt,pb=pb)
         for h,q in [(1,qp),(-1,qm)]:
@@ -66,7 +99,7 @@ def read_selected_group(name,registry,rows,*,unpolarized=False,extra_branches=()
     for run in np.unique(arrays['runnum']):
         m=arrays['runnum']==run;r=records[int(run)]
         if not np.allclose(arrays['beam_pol'][m],r['pb'],atol=1e-8,rtol=0):raise ValueError(f'{name}: beam polarization mismatch for {run}')
-        if not np.allclose(arrays['target_pol'][m],r['pt'],atol=5e-4,rtol=0):raise ValueError(f'{name}: target polarization mismatch for {run}')
+        validate_target_polarization(name, run, arrays['target_pol'][m], r['pt'])
         if (r['q_plus']==0 and np.any(arrays['helicity'][m]>0)) or (r['q_minus']==0 and np.any(arrays['helicity'][m]<0)):raise ValueError(f'{name}: event in zero-exposure state')
     events=dict(runnum=arrays['runnum'],evnum=arrays['evnum'],phi=arrays['phi2'],h=arrays['helicity'],pb=arrays['beam_pol'],pt=np.array([records[int(r)]['pt'] for r in arrays['runnum']]),bin=arrays['analysis_bin'])
     for suffix,branch in [('b','B'),('c','C'),('v','V'),('w','W')]:events['r'+suffix]=arrays['Dep'+branch]/arrays['DepA']
@@ -92,6 +125,7 @@ def load(registry_path,metadata_path,dilution_path,selection_code):
         audit[name]=dict(source_runs=len(records),source_run_numbers=sorted(records),rows=len(pairs),unique_events=len(np.unique(pairs)),
           charge=sum(r['q_plus']+r['q_minus'] for r in records.values()),
           charge_assumption='Qplus=Qminus=total/2 (user-authorized RGB assumption)' if name.startswith('RGB') else 'Measured helicity charges, RGC raw sign equals stored analysis sign',
+          nmr_corrected_source_runs=sorted(set(records) & set(NMR_CORRECTED_ND3_RUNS)),
           bin_counts=np.bincount(events['bin'],minlength=25)[1:25].tolist())
     identity=dict(cutset_id=registry['cutset_id'],metadata_sha256=hashlib.sha256(Path(metadata_path).read_bytes()).hexdigest(),
       dilution_sha256=hashlib.sha256(Path(dilution_path).read_bytes()).hexdigest(),

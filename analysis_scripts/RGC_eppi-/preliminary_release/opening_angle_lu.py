@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from run_final_release import BASE, save, study_dir
-from inputs import read_rows, states_for
+from inputs import read_rows, states_for, validate_target_polarization
 from kinematics import BRANCHES, TP, XB
 from likelihood import fit
 from loose_bsa import TARGETS, resolve_inputs
@@ -35,8 +35,8 @@ def fit_events(arrays, ids, fine, records, name, **selections):
     pt = np.array([state['pt'] for state in states])[index]
     qp = np.array([state['q_plus'] for state in states])[index]
     qm = np.array([state['q_minus'] for state in states])[index]
+    validate_target_polarization(name, values['runnum'], values['target_pol'], pt)
     if (not np.allclose(pb, values['beam_pol'], atol=1e-8, rtol=0)
-            or not np.allclose(pt, values['target_pol'], atol=5e-4, rtol=0)
             or np.any(np.where(values['helicity'] > 0, qp, qm) <= 0)):
         raise ValueError(f'{name}: event disagrees with polarization or exposure metadata')
     return dict(bin=fine, **selections,

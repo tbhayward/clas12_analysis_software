@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from run_final_release import BASE, PERIODS, load, save, slices, study_dir
-from inputs import read_rows, states_for
+from inputs import NMR_CORRECTED_ND3_RUNS, read_rows, states_for
 from likelihood import NAMES, basis, fit
 
 import matplotlib.pyplot as plt
@@ -20,7 +20,6 @@ LABELS = dict(zip(PERIODS, ('RGB Sp19', 'RGB Fa19', 'RGB Sp20', 'RGC Su22', 'RGC
 FA22 = 'RGC_fall2022_ND3'
 FA22_PARTS = ('RGC_fall2022_pre_flip', 'RGC_fall2022_post_flip')
 LABELS.update(zip(FA22_PARTS, ('RGC Fa22 pre-flip', 'RGC Fa22 post-flip')))
-NMR_DISAGREEMENTS = (17058, 17059, 17060, 17061, 17063, 17065)
 AXIS_LABELS = {'xB': r'$x_B$', 'minus_tprime': r"$-t'$ (GeV$^2$)"}
 
 
@@ -126,22 +125,32 @@ def offset_fit(samples, names, df, baseline):
                                                   p=float(chi2.sf(lr, len(offset_names)))))
 
 
-def paired_fit(job):
-    axis, bin_number, members, scope, names, samples, df = job
+def nominal_fit(job):
+    axis, bin_number, members, scope, _, samples, df = job
     nominal = fit(samples, df, fixed_uu=(0., 0.))
     if nominal['status'] != 'valid':
         raise RuntimeError(f'Invalid nominal fit for {scope} {axis} bin {bin_number}')
-    floated = offset_fit(samples, names, df, nominal)
-    indices = [nominal['names'].index(name) for name in floated['names'] if name in NAMES]
-    fit_errors = np.sqrt(np.diag(nominal['diluted_covariance']))[indices]
+    fit_errors = np.sqrt(np.diag(nominal['diluted_covariance']))[2:]
     fit_errors[1:] /= df[0]
-    fixed = dict(names=[nominal['names'][i] for i in indices],
-                 values=[nominal['values'][i] for i in indices],
-                 errors=[nominal['errors'][i] for i in indices],
-                 fit_errors=fit_errors.tolist(), nll=nominal['nll'])
-    return dict(axis=axis, bin=bin_number, fine_bins=members, scope=scope, events=nominal['events'],
-                fixed=fixed, floated=floated,
-                shifts={name: floated['values'][i]-fixed['values'][i] for i, name in enumerate(fixed['names'])})
+    fixed = dict(names=nominal['names'][2:], values=nominal['values'][2:],
+                 errors=nominal['errors'][2:], fit_errors=fit_errors.tolist(), nll=nominal['nll'])
+    row = dict(axis=axis, bin=bin_number, fine_bins=members, scope=scope,
+               events=nominal['events'], fixed=fixed)
+    return row, nominal
+
+
+def nominal_period_fit(job):
+    row, _ = nominal_fit(job)
+    return row
+
+
+def paired_fit(job):
+    _, _, _, _, names, samples, df = job
+    row, nominal = nominal_fit(job)
+    floated = offset_fit(samples, names, df, nominal)
+    fixed = row['fixed']
+    shifts = {name: floated['values'][i]-fixed['values'][i] for i, name in enumerate(fixed['names'])}
+    return dict(row, floated=floated, shifts=shifts)
 
 
 def period_compatibility(results, axis, variant, periods, observables):
@@ -226,7 +235,7 @@ def split_fall2022(groups, audit, run_info):
         summaries[name] = dict(runs=source_runs.tolist(), selected_rows=int(keep.sum()), charge_by_target_sign=charges,
                                selected_rows_by_nmr_disagreement_run={
                                    str(run): int(np.count_nonzero(selected['runnum'] == run))
-                                   for run in NMR_DISAGREEMENTS if run in records})
+                                   for run in NMR_CORRECTED_ND3_RUNS if run in records})
     if sum(r['selected_rows'] for r in summaries.values()) != len(events['runnum']):
         raise ValueError('Fall 2022 split did not account for all selected events')
     return summaries
@@ -237,19 +246,58 @@ def fa22_differences(results, projections):
     for axis, (bins, _) in projections.items():
         entries = []
         for bin_number in range(1, len(bins)+1):
-            pre, post = (results[axis, bin_number, name] for name in FA22_PARTS)
-            comparison = dict(bin=bin_number)
-            for variant in ('fixed', 'floated'):
-                comparison[variant] = {}
-                for i, obs in enumerate(pre[variant]['names']):
-                    if obs not in NAMES:
-                        continue
-                    difference = post[variant]['values'][i] - pre[variant]['values'][i]
-                    stat = np.hypot(pre[variant]['fit_errors'][i], post[variant]['fit_errors'][i])
-                    comparison[variant][obs] = dict(post_minus_pre=difference, stat_at_fixed_dilution=float(stat))
-            entries.append(comparison)
+            pre, post = (results[axis, bin_number, name]['fixed'] for name in FA22_PARTS)
+            differences = {}
+            for i, obs in enumerate(pre['names']):
+                difference = post['values'][i] - pre['values'][i]
+                stat = np.hypot(pre['fit_errors'][i], post['fit_errors'][i])
+                differences[obs] = dict(post_minus_pre=difference, stat_at_fixed_dilution=float(stat))
+            entries.append(dict(bin=bin_number, differences=differences))
         comparisons[axis] = entries
     return comparisons
+
+
+def save_solenoid_comparison(out, results, projections, periods, split_audit, identity):
+    observables = {
+        'LU_sin_phi': r'$F_{LU}^{\sin\phi}/F_{UU}$',
+        'UL_lab_sin_phi': r'$F_{UL,\rm lab}^{\sin\phi}/F_{UU}$',
+        'UL_lab_sin_2phi': r'$F_{UL,\rm lab}^{\sin 2\phi}/F_{UU}$',
+        'LL_lab': r'$F_{LL,\rm lab}/F_{UU}$',
+        'LL_lab_cos_phi': r'$F_{LL,\rm lab}^{\cos\phi}/F_{UU}$',
+    }
+    checks = {axis: period_compatibility(results, axis, 'fixed', periods, observables)
+              for axis in projections}
+    directory = study_dir(out, 'fa22_solenoid')
+    save(directory/'fa22_solenoid.json',
+         dict(identity=identity, projections=projections, fits=list(results.values()),
+              rgc_period_compatibility=checks, fa22_charge_and_yield=split_audit,
+              fa22_post_minus_pre=fa22_differences(results, projections)))
+
+    fig, axes = plt.subplots(len(observables), 2, sharex='col', sharey='row', figsize=(9, 11),
+                             layout='constrained')
+    for col, (axis, (_, edges)) in enumerate(projections.items()):
+        centers = (np.array(edges[1:]) + edges[:-1])/2
+        step = .06 * min(np.diff(edges))
+        for row, (obs, label) in enumerate(observables.items()):
+            ax = axes[row, col]
+            ax.axhline(0, color='.7', lw=1)
+            for i, scope in enumerate(periods):
+                fits = [results[axis, b, scope]['fixed'] for b in range(1, len(edges))]
+                j = fits[0]['names'].index(obs)
+                ax.errorbar(centers + (i-1.5)*step, [f['values'][j] for f in fits],
+                            yerr=[f['errors'][j] for f in fits], marker=['s', 'o', 'D', '^'][i],
+                            linestyle='none', capsize=3, label=LABELS[scope])
+            c = checks[axis][obs]
+            ax.set_title(rf"$\chi^2/\mathrm{{ndf}}={c['chi2']:.1f}/{c['ndf']}$, $p={c['p']:.3g}$",
+                         loc='left', fontsize=10)
+            if col == 0:
+                ax.set_ylabel(label)
+        axes[-1, col].set_xlabel(AXIS_LABELS[axis])
+    handles, labels = axes[0, 0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc='outside upper center', ncol=4, frameon=False, fontsize=9)
+    fig.savefig(directory/'rgc_solenoid_comparison.png', dpi=230)
+    plt.close(fig)
+    print(f'Saved solenoid comparison in {directory}')
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -267,7 +315,11 @@ def main():
     provenance = json.loads((out/'provenance.json').read_text())
     groups, _, audit, identity = load(source/'channel_selection/selected_inputs.json', args.run_info,
                                   source/'dilution_factor/joint_period_method1.json', BASE/'channel_selection')
-    for key in ('cutset_id', 'metadata_sha256', 'dilution_sha256'):
+    # The solenoid study refits all ratios and only reuses the binning and
+    # spin-independent material dilution from this release.
+    keys = ('cutset_id', 'dilution_sha256') if args.split_fa22 else (
+        'cutset_id', 'metadata_sha256', 'dilution_sha256')
+    for key in keys:
         if identity[key] != provenance['identity'][key]:
             raise ValueError(f'{key} differs from the saved release')
     projections = provenance['projections']
@@ -276,7 +328,8 @@ def main():
     if args.split_fa22:
         split_audit = split_fall2022(groups, audit, args.run_info)
         rgc_periods = [RGC[0], *FA22_PARTS, RGC[2]]
-    scopes = {'RGB': RGB, 'RGC': rgc_periods, **{period: [period] for period in [*RGB, *rgc_periods]}}
+    scopes = {period: [period] for period in rgc_periods} if args.split_fa22 else {
+        'RGB': RGB, 'RGC': RGC, **{period: [period] for period in PERIODS}}
     dilution_rows = {axis: json.loads((out/f'dilution_{axis}.json').read_text()) for axis in projections}
     # Submit all fits to one pool after reading the selected samples once.
     jobs = []
@@ -290,10 +343,15 @@ def main():
                 samples = [slices(groups, [name], members)[0] for name in names]
                 jobs.append((axis, b, members, scope, names, samples, factors[b] if names[0].startswith('RGC') else (1., 0.)))
     results = {}
+    worker = nominal_period_fit if args.split_fa22 else paired_fit
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
-        for row in pool.map(paired_fit, jobs):
+        for row in pool.map(worker, jobs):
             results[row['axis'], row['bin'], row['scope']] = row
             print(row['axis'], row['bin'], row['scope'], 'complete', flush=True)
+
+    if args.split_fa22:
+        save_solenoid_comparison(out, results, projections, rgc_periods, split_audit, identity)
+        return
 
     lu = {'LU_sin_phi': r'$F_{LU}^{\sin\phi}/F_{UU}$'}
     ul = {'UL_lab_sin_phi': r'$F_{UL,\rm lab}^{\sin\phi}/F_{UU}$',
@@ -312,20 +370,10 @@ def main():
                            for variant in ('fixed', 'floated')}
             gaps[axis].append(dict(bin=b, **gap, **uncertainty, change=gap['floated']-gap['fixed']))
 
-    directory = study_dir(out, 'fa22_solenoid' if args.split_fa22 else 'single_spin_offsets')
-    results_payload = dict(identity=identity, projections=projections, fits=list(results.values()),
-                           rgc_target_period_compatibility=checks, rgc_minus_rgb_lu=gaps)
-    if args.split_fa22:
-        ll = {'LL_lab': r'$F_{LL,\rm lab}/F_{UU}$',
-              'LL_lab_cos_phi': r'$F_{LL,\rm lab}^{\cos\phi}/F_{UU}$'}
-        for axis in projections:
-            for variant in ('fixed', 'floated'):
-                checks[axis][variant].update(period_compatibility(results, axis, variant, rgc_periods, lu | ll))
-        results_payload.update(fa22_charge_and_yield=split_audit,
-                               fa22_post_minus_pre=fa22_differences(results, projections))
-        draw(directory, results, projections, rgc_periods, lu, 'rgc_lu_by_period.png', checks)
-        draw(directory, results, projections, rgc_periods, ll, 'rgc_ll_by_period.png', checks)
-    save(directory/'single_spin_offsets.json', results_payload)
+    directory = study_dir(out, 'single_spin_offsets')
+    save(directory/'single_spin_offsets.json',
+         dict(identity=identity, projections=projections, fits=list(results.values()),
+              rgc_target_period_compatibility=checks, rgc_minus_rgb_lu=gaps))
     draw(directory, results, projections, ('RGB', 'RGC'), lu, 'rgb_rgc_lu_offsets.png')
     draw(directory, results, projections, rgc_periods, ul, 'rgc_ul_period_offsets.png', checks)
     print(f'Saved offset study in {directory}')
