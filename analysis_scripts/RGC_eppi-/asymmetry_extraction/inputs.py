@@ -51,13 +51,13 @@ def states_for(period,runs,rows,*,unpolarized=False):
     return np.array(states),records
 
 
-def read_selected_group(name,registry,rows,*,unpolarized=False):
+def read_selected_group(name,registry,rows,*,unpolarized=False,extra_branches=()):
     import uproot
     item=registry['files'][name]
     with uproot.open(item['path']) as f:
         report=json.loads(str(f['selection_manifest']))
         if report['partial'] or report['read_rows']!=report['source_entries']:raise ValueError(name+': incomplete export')
-        arrays=f[registry['tree']].arrays(['runnum','evnum','analysis_bin','phi2','helicity','beam_pol','target_pol','DepA','DepB','DepC','DepV','DepW'],library='np')
+        arrays=f[registry['tree']].arrays(['runnum','evnum','analysis_bin','phi2','helicity','beam_pol','target_pol','DepA','DepB','DepC','DepV','DepW',*extra_branches],library='np')
     states,records=states_for(name,sorted(map(int,report['runs'])),rows,unpolarized=unpolarized)
     if not all(np.all(np.isfinite(a)) for a in arrays.values()):raise ValueError(name+': nonfinite event input')
     if np.any(arrays['DepA']<=0):raise ValueError(name+': nonpositive DepA')
@@ -70,6 +70,7 @@ def read_selected_group(name,registry,rows,*,unpolarized=False):
         if (r['q_plus']==0 and np.any(arrays['helicity'][m]>0)) or (r['q_minus']==0 and np.any(arrays['helicity'][m]<0)):raise ValueError(f'{name}: event in zero-exposure state')
     events=dict(runnum=arrays['runnum'],evnum=arrays['evnum'],phi=arrays['phi2'],h=arrays['helicity'],pb=arrays['beam_pol'],pt=np.array([records[int(r)]['pt'] for r in arrays['runnum']]),bin=arrays['analysis_bin'])
     for suffix,branch in [('b','B'),('c','C'),('v','V'),('w','W')]:events['r'+suffix]=arrays['Dep'+branch]/arrays['DepA']
+    events.update({branch: arrays[branch] for branch in extra_branches})
     return dict(events=events,states=states),records
 
 
