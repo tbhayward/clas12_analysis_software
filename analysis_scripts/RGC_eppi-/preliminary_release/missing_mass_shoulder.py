@@ -19,7 +19,7 @@ EDGES = np.arange(13, 32)/20
 FIELDS = ('phi2', 'helicity', 'beam_pol', 'runnum', 'DepA', 'DepB', 'DepC', 'DepV', 'DepW')
 
 
-def select_shoulder(arrays, name, windows):
+def mass_candidates(arrays, name, windows):
     quality, bins = select(arrays, name)
     quality &= bins % 6 == 0
     if name == 'RGB_fall2019_D2':
@@ -32,8 +32,13 @@ def select_shoulder(arrays, name, windows):
         lo = np.array([r.get(f'{key}_low', np.inf) for r in windows])[fine]
         hi = np.array([r.get(f'{key}_high', -np.inf) for r in windows])[fine]
         keep &= (values >= lo) & (values <= hi)
+    return ids[keep], fine[keep], mass[keep]
+
+
+def select_shoulder(arrays, name, windows):
+    ids, fine, mass = mass_candidates(arrays, name, windows)
     mass_bin = np.searchsorted(EDGES, mass, side='right')-1
-    keep &= (mass_bin >= 0) & (mass_bin < len(EDGES)-1)
+    keep = (mass_bin >= 0) & (mass_bin < len(EDGES)-1)
     low = np.array([r.get('mass_low', np.inf) for r in windows])[fine]
     high = np.array([r.get('mass_high', -np.inf) for r in windows])[fine]
     nominal = (mass >= low) & (mass <= high)

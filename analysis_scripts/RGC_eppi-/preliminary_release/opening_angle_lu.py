@@ -22,7 +22,7 @@ FIT_BRANCHES = ('runnum', 'evnum', 'phi2', 'helicity', 'beam_pol', 'target_pol',
                 'DepA', 'DepB', 'DepC', 'DepV', 'DepW')
 
 
-def fit_events(arrays, ids, fine, theta, opening, records, name):
+def fit_events(arrays, ids, fine, records, name, **selections):
     values = {key: arrays[key][ids] for key in FIT_BRANCHES}
     if (not all(np.isfinite(v).all() for v in values.values())
             or np.any(values['DepA'] <= 0)
@@ -39,7 +39,7 @@ def fit_events(arrays, ids, fine, theta, opening, records, name):
             or not np.allclose(pt, values['target_pol'], atol=5e-4, rtol=0)
             or np.any(np.where(values['helicity'] > 0, qp, qm) <= 0)):
         raise ValueError(f'{name}: event disagrees with polarization or exposure metadata')
-    return dict(bin=fine, theta=theta, opening=opening, both=theta & opening,
+    return dict(bin=fine, **selections,
                 runnum=values['runnum'], evnum=values['evnum'], phi=values['phi2'],
                 h=values['helicity'], pb=pb, pt=pt,
                 **{f'r{k.lower()}': values[f'Dep{k}']/values['DepA'] for k in 'BCVW'})
@@ -62,8 +62,9 @@ def scan(job):
             opening = angles['cone'] <= thresholds[fine]
             union = theta | opening
             if union.any():
-                pieces.append(fit_events(arrays, ids[union], fine[union], theta[union],
-                                         opening[union], records, name))
+                pieces.append(fit_events(arrays, ids[union], fine[union], records, name,
+                                         theta=theta[union], opening=opening[union],
+                                         both=(theta & opening)[union]))
     events = {key: np.concatenate([chunk[key] for chunk in pieces]) for key in pieces[0]} if pieces else {}
     print(f'{name}: {len(events.get("bin", [])):,} combinations in either selection', flush=True)
     return name, dict(events=events, states=states)
@@ -78,10 +79,10 @@ def fit_selection(groups, selection):
     return result
 
 
-def paired_covariance(groups, results):
-    """Event-clustered score covariance for the three overlapping LU-only fits."""
-    meat = np.zeros((len(SELECTIONS), len(SELECTIONS)))
-    information = np.zeros(len(SELECTIONS))
+def paired_covariance(groups, results, selections=SELECTIONS):
+    """Event-clustered score covariance for overlapping LU-only fits."""
+    meat = np.zeros((len(selections), len(selections)))
+    information = np.zeros(len(selections))
     for group in groups:
         events, states = group['events'], group['states']
         if not events:
@@ -92,7 +93,7 @@ def paired_covariance(groups, results):
         observed = sensitivity * events['h'] * events['pb']
         average = sensitivity * np.average(states[:, 1], weights=states[:, 0])
         scores = []
-        for i, selection in enumerate(SELECTIONS):
+        for i, selection in enumerate(selections):
             mask = events[selection]
             beta = results[selection]['values'][2]
             a = observed[mask]/(1 + beta*observed[mask])
