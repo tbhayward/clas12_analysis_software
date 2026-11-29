@@ -158,3 +158,62 @@ def run_background_checks(out, registry, groups, run_info, projection, rows):
     for directory, name, result in [(proton_dir, 'proton_acceptance_lu', proton),
                                     (carbon_dir, 'carbon_lu', carbon)]:
         (directory/f'{name}.json').write_text(json.dumps(result, indent=2, allow_nan=False)+'\n')
+
+
+def polyethylene_check(out, registry, run_info, projections):
+    """Compare Spring 2023 controls alongside earlier CH₂ periods."""
+    import matplotlib.pyplot as plt
+
+    targets = (
+        ('CD2', 'spring2023', 'Sp23 CD₂', 'tab:blue', 's', -.10),
+        ('CH2', 'spring2023', 'Sp23 CH₂', 'tab:orange', '^', -.05),
+        ('C', 'spring2023', 'Sp23 carbon', '.35', 'o', 0.),
+        ('CH2_summer2022', 'summer2022', 'Su22 CH₂', 'tab:green', 'v', .05),
+        ('CH2_fall2022', 'fall2022', 'Fa22 CH₂', 'tab:purple', 'D', .10),
+    )
+    metadata = read_rows(run_info)
+    groups, exposure = {}, {}
+    for target, period, *_ in targets:
+        material = target.split('_')[0]
+        name = f'RGC_{period}_{material}'
+        groups[target], records = read_selected_group(name, registry, metadata, unpolarized=True)
+        exposure[target] = dict(dataset=name, runs=sorted(records),
+                                q_plus=sum(r['q_plus'] for r in records.values()),
+                                q_minus=sum(r['q_minus'] for r in records.values()))
+
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4), layout='constrained', sharey=True)
+    results = {}
+    for ax, axis in zip(axes, ('xB', 'minus_tprime')):
+        members, edges = projections[axis]
+        widths = np.diff(edges)
+        centers = np.asarray(edges[:-1])+widths/2
+        bins = [dict(bin=i, fine_bins=ids, fits={}) for i, ids in enumerate(members, 1)]
+        for target, _, label, color, marker, offset in targets:
+            points = []
+            group = groups[target]
+            for i, entry in enumerate(bins):
+                sample = restrict(group, np.isin(group['events']['bin'], entry['fine_bins']))
+                result = fit_lu([sample], (1., 0.))
+                combinations = len(sample['events']['bin'])
+                charge = exposure[target]['q_plus']+exposure[target]['q_minus']
+                entry['fits'][target] = dict(combinations=combinations,
+                                             yield_per_charge=combinations/charge,
+                                             fit=result)
+                if result['status'] == 'valid':
+                    points.append((i, result['values'][2], result['errors'][2]))
+            ax.errorbar([centers[i]+offset*widths[i] for i, _, _ in points],
+                        [value for _, value, _ in points],
+                        yerr=[error for _, _, error in points],
+                        fmt=marker, color=color, capsize=3, label=label)
+        results[axis] = dict(edges=list(edges), bins=bins)
+        ax.axhline(0, color='.7', lw=1)
+        ax.set(xlim=(.1, .6) if axis == 'xB' else (0, 1.2), ylim=(-.2, .3),
+               xlabel=r'$x_B$' if axis == 'xB' else r"$-t'$ (GeV$^2$)")
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc='outside upper center', ncol=len(targets), fontsize=8)
+    axes[0].set_ylabel(r'$F_{LU}^{\sin\phi}/F_{UU}$')
+    directory = study_dir(out, 'polyethylene')
+    fig.savefig(directory/'polyethylene_lu.png', dpi=300)
+    plt.close(fig)
+    payload = dict(cutset_id=registry['cutset_id'], exposure=exposure, projections=results)
+    (directory/'polyethylene_lu.json').write_text(json.dumps(payload, indent=2, allow_nan=False)+'\n')

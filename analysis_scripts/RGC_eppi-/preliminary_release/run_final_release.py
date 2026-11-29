@@ -474,9 +474,10 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
     plt.close(fig)
 
 
-    from lu_background_checks import run_background_checks
+    from lu_background_checks import polyethylene_check, run_background_checks
     from lu_model_checks import run_common_windows, run_model_checks
 
+    polyethylene_check(out, registry, run_info, projections)
     run_background_checks(out, registry, groups, run_info, projections['minus_tprime'], rows)
     run_model_checks(out, groups, projections, slices, study_dir(out, "fit_model"))
     run_common_windows(out, registry, groups, projections, slices, study_dir(out, "exclusivity"), checks, rows)
