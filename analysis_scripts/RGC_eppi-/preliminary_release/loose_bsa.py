@@ -11,10 +11,11 @@ from kinematics import MD, MN, MP, MPI, ME
 import numpy as np
 
 AXES = (
-    ('xB', .1, .6, r'$x_B$'),
-    ('minus_tprime', 0., 1.2, r"$-t'$ (GeV$^2$)"),
-    ('Q2', 1.5, 6., r'$Q^2$ (GeV$^2$)'),
-    ('missing_mass_squared', -1., 4., r'$M_{X,d}^2$ (GeV$^2$)'),
+    ('xB', np.linspace(.1, .6, 10), r'$x_B$'),
+    ('pT2', np.r_[np.arange(0., .91, .15), np.arange(1., 1.81, .1)], r'$p_{T,\pi^-}$ (GeV)'),
+    ('Q2', np.linspace(1.5, 6., 10), r'$Q^2$ (GeV$^2$)'),
+    ('missing_mass_squared', np.r_[np.arange(6, 15)/10, np.arange(15, 41, 2)/10, 4.],
+     r'$M_{X,d}^2$ (GeV$^2$)'),
 )
 STEP = .0001
 LIMIT = 4
@@ -25,13 +26,14 @@ TARGETS = {
     'C': [p.removesuffix('_ND3')+'_C' for p in PERIODS[3:]],
     'ND3': PERIODS[3:],
 }
-BRANCHES = ['runnum', 'fiducial_status', 'detector1', 'detector2', 'x', 'tprime',
+BRANCHES = ['runnum', 'fiducial_status', 'detector1', 'detector2', 'x', 'pT2',
             'Q2', 'W', 'y', 'Mx2', 'beam_energy', 'e_p', 'p1_p', 'p2_p',
             'phi2', 'helicity', 'beam_pol', 'DepA', 'DepW']
 
 
 def book():
-    return {name: np.zeros((9, 2, len(GRID)), dtype=np.int64) for name, *_ in AXES}
+    return {name: np.zeros((len(edges)-1, 2, len(GRID)), dtype=np.int64)
+            for name, edges, _ in AXES}
 
 
 def projection_mask(arrays):
@@ -43,7 +45,7 @@ def projection_mask(arrays):
     return keep
 
 
-def accumulate(histograms, arrays, records, name, metadata, run_histograms=None):
+def accumulate(histograms, arrays, records, name, metadata, run_histograms=None, low_energy=None):
     valid = (arrays['DepA'] > 0) & np.isin(arrays['helicity'], (-1, 1))
     for branch in ('runnum', 'phi2', 'beam_pol', 'DepA', 'DepW'):
         valid &= np.isfinite(arrays[branch])
@@ -88,13 +90,19 @@ def accumulate(histograms, arrays, records, name, metadata, run_histograms=None)
     for branch, mass in [('e_p', ME), ('p1_p', MP), ('p2_p', MPI)]:
         missing_energy -= np.hypot(a[branch], mass)
     mass_squared = a['Mx2'] + 2*(MD-MN)*missing_energy + (MD-MN)**2
-    coordinates = (a['x'], -a['tprime'], a['Q2'], mass_squared)
-    for (axis, lo, hi, _), values in zip(AXES, coordinates):
-        bins = np.searchsorted(np.linspace(lo, hi, 10), values, side='right')-1
-        use = (bins >= 0) & (bins < 9)
-        for column, index in enumerate((observed, expected)):
-            counts = np.bincount(bins[use]*len(GRID)+index[use], minlength=9*len(GRID))
-            histograms[axis][:, column] += counts.reshape(9, len(GRID))
+    coordinates = (a['x'], a['pT2'], a['Q2'], mass_squared)
+    low = (a['runnum'] >= 11284) & (a['runnum'] <= 11300)
+    for (axis, edges, _), values in zip(AXES, coordinates):
+        bins = np.searchsorted(edges, values, side='right')-1
+        n = len(edges)-1
+        use = (bins >= 0) & (bins < n)
+        datasets = [(histograms, use)]
+        if low_energy is not None:
+            datasets.append((low_energy, use & low))
+        for hist, mask in datasets:
+            for column, index in enumerate((observed, expected)):
+                counts = np.bincount(bins[mask]*len(GRID)+index[mask], minlength=n*len(GRID))
+                hist[axis][:, column] += counts.reshape(n, len(GRID))
     return int(len(a['x']))
 
 
@@ -121,27 +129,30 @@ def fit_histogram(hist):
     return dict(status='valid', combinations=events, value=float(estimate.x), stat=info**-.5)
 
 
-def render(output, results):
+def render(output, results, *, high_energy=False):
     import matplotlib.pyplot as plt
 
     fig, axes = plt.subplots(2, 2, figsize=(10, 7), layout='constrained')
-    for ax, (axis, lo, hi, label) in zip(axes.flat, AXES):
-        centers = (np.linspace(lo, hi, 10)[:-1]+np.linspace(lo, hi, 10)[1:])/2
+    for ax, (axis, edges, label) in zip(axes.flat, AXES):
+        widths = np.diff(edges)
+        centers = (edges[:-1]+edges[1:])/2
         for target, name, color, marker, offset in (
                 ('D2', 'RGB D₂', 'tab:blue', 's', -.10),
                 ('C', 'RGC C', 'tab:orange', '^', 0.),
                 ('ND3', 'RGC ND₃', 'black', 'o', .10)):
-            points = results['fits'][axis][target]
+            points = (results['high_energy_D2'][axis] if high_energy and target == 'D2'
+                      else results['fits'][axis][target])
             valid = [i for i, r in enumerate(points) if r['status'] == 'valid']
-            ax.errorbar(centers[valid]+offset*(hi-lo)/9, [points[i]['value'] for i in valid],
+            ax.errorbar(centers[valid]+offset*widths[valid], [points[i]['value'] for i in valid],
                         yerr=[points[i]['stat'] for i in valid], fmt=marker,
                         color=color, capsize=2, label=name)
         ax.axhline(0, color='.65', lw=1)
-        ax.set(xlim=(lo, hi), xlabel=label)
+        ax.set(xlim=(edges[0], edges[-1]), xlabel=label)
     axes[0, 0].legend(fontsize=9)
     fig.supylabel(r'Effective $F_{LU}^{\sin\phi}/F_{UU}$')
-    fig.suptitle('Before exclusivity cuts')
-    fig.savefig(output/'loose_bsa.png', dpi=300)
+    fig.suptitle('Before exclusivity cuts'+(' · high-energy D₂' if high_energy else ''))
+    filename = 'loose_bsa_high_energy.png' if high_energy else 'loose_bsa.png'
+    fig.savefig(output/filename, dpi=300)
     plt.close(fig)
 
 
@@ -205,16 +216,17 @@ def scan_file(name, path, tree_name, metadata):
     import uproot
 
     hist = book()
+    low_energy = book() if name == 'RGB_fall2019_D2' else None
     records = {}
     run_histograms = {}
     print(f'Scanning {name}', flush=True)
     entries = 0
     with uproot.open(path) as root:
         for arrays in root[tree_name].iterate(BRANCHES, library='np', step_size='100 MB'):
-            entries += accumulate(hist, arrays, records, name, metadata, run_histograms)
+            entries += accumulate(hist, arrays, records, name, metadata, run_histograms, low_energy)
     run_results = [dict(run=run, **fit_histogram(h)) for run, h in sorted(run_histograms.items())]
     print(f'{name}: {entries:,} combinations before exclusivity cuts', flush=True)
-    return hist, run_results, dict(path=str(path), combinations=entries)
+    return hist, run_results, dict(path=str(path), combinations=entries), low_energy
 
 
 def main():
@@ -235,7 +247,8 @@ def main():
     tree_name, paths = resolve_inputs(args.source, args.input_root, config)
     run_results = {}
     output = study_dir(args.output, 'loose_bsa')
-    results = dict(edges={k: np.linspace(lo, hi, 10).tolist() for k, lo, hi, _ in AXES},
+    results = dict(edges={k: edges.tolist() for k, edges, _ in AXES},
+                   high_energy_D2={}, low_energy_D2={},
                    fits={k: {} for k, *_ in AXES}, sources={},
                    common_selection='Fiducial 3, forward pion, forward or central proton, Q2 > 1.5 GeV², W >= 2 GeV, y <= 0.8',
                    fit_model='Run-charge conditional LU-only, UU/UL/LL fixed to zero',
@@ -246,13 +259,19 @@ def main():
         for target, periods in TARGETS.items():
             hist = book()
             for name in periods:
-                period_hist, run_results[name], results['sources'][name] = scans.pop(name).result()
+                period_hist, run_results[name], results['sources'][name], low = scans.pop(name).result()
+                if low is not None:
+                    low_energy = low
                 for axis in hist:
                     hist[axis] += period_hist[axis]
             for axis in hist:
                 results['fits'][axis][target] = [fit_histogram(h) for h in hist[axis]]
+                if target == 'D2':
+                    results['high_energy_D2'][axis] = [fit_histogram(h) for h in hist[axis]-low_energy[axis]]
+                    results['low_energy_D2'][axis] = [fit_histogram(h) for h in low_energy[axis]]
     save(output/'loose_bsa.json', results)
     render(output, results)
+    render(output, results, high_energy=True)
     save(output/'loose_bsa_by_run.json', dict(
         selection='All loose ROOT combinations with usable helicity, polarization and depolarization inputs',
         fit_model=results['fit_model'], periods=run_results))
