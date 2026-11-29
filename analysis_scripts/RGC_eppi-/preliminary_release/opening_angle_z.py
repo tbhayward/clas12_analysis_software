@@ -7,7 +7,7 @@ from pathlib import Path
 
 from run_final_release import BASE, save, study_dir
 from candidate_cache import derive, select
-from kinematics import BRANCHES, TP, XB, calculate
+from kinematics import BRANCHES, ME, MN, MP, TP, XB, calculate, track
 from loose_bsa import TARGETS, resolve_inputs
 from selection import ChannelSelection, load_selected_inputs
 import numpy as np
@@ -33,6 +33,22 @@ def cut_limits(windows, cut):
                  for side, fallback in (('low', np.inf), ('high', -np.inf)))
 
 
+def proton_xf(tracks):
+    """Extend the loose campaign's pion xF definition to the measured proton."""
+    electron = track(tracks, 'e', ME)
+    proton = track(tracks, 'p1', MP)
+    beam_energy = tracks['beam_energy']
+    q = -electron[:, 1:]
+    q[:, 2] += np.sqrt(beam_energy**2 - ME**2)
+    q_momentum = np.linalg.norm(q, axis=1)
+    total_energy = beam_energy - electron[:, 0] + MN
+    w = tracks['W']
+    with np.errstate(divide='ignore', invalid='ignore'):
+        parallel = np.sum(proton[:, 1:] * q, axis=1) / q_momentum
+        parallel_cm = (total_energy * parallel - q_momentum * proton[:, 0]) / w
+    return 2 * parallel_cm / w
+
+
 def select_chunk(arrays, name, limits):
     quality, bins = select(arrays, name)
     if name == 'RGB_fall2019_D2':
@@ -47,8 +63,10 @@ def select_chunk(arrays, name, limits):
     fine = fine[keep]
     low, high = limits['angle']
     nominal = (theta[keep] >= low[fine]) & (theta[keep] <= high[fine])
-    angles = calculate({key: values[keep] for key, values in tracks.items()})
-    z, proton, pion = (arrays[key][quality][keep] for key in ('z2', 'xF1', 'xF2'))
+    tracks = {key: values[keep] for key, values in tracks.items()}
+    angles = calculate(tracks)
+    proton = proton_xf(tracks)
+    z, pion = (arrays[key][quality][keep] for key in ('z2', 'xF2'))
     return dict(bin=fine, theta=nominal, opening_angle=angles['cone'],
                 delta_phi=angles['delta_phi'], z2=z, xF1=proton, xF2=pion,
                 delta_xF=pion-proton)
@@ -59,7 +77,7 @@ def scan(job):
 
     name, path, tree, windows = job
     limits = {cut: cut_limits(windows, cut) for cut in ('mass', 'momentum', 'angle')}
-    branches = (*BRANCHES, 'runnum', 'z2', 'xF1', 'xF2')
+    branches = (*BRANCHES, 'runnum', 'z2', 'xF2')
     chunks = []
     print(f'Scanning {name}', flush=True)
     with uproot.open(path) as root:
@@ -193,6 +211,9 @@ def main():
                   'RGB Fall 2019 runs 11284–11300 excluded. '
                   'Trial opening-angle threshold retains the nominal pooled RGB count '
                   'per fine bin, including any ties at the threshold.',
+        xF_definition='Proton xF reconstructed from corrected tracks as 2*p_parallel_cm/W '
+                      'in the stationary-neutron gamma*-n center of mass. '
+                      'Pion xF is the stored xF2 branch.',
         sources={name: str(path) for name, path in paths.items()},
         histogram_edges={var: edges.tolist() for var, (_, edges) in VARIABLES.items()},
         bins=rows))
