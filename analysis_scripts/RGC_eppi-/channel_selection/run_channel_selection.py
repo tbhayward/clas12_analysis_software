@@ -30,8 +30,13 @@ def publish_index(output,reports):
     links=[]
     for group in GROUPS:
         links.append(f'<h2>{group}</h2><a href="fits/{group}/cuts.csv">Cuts</a> | <a href="fits/{group}/stability.csv">Stability</a>')
-        for stage in ['mass','momentum','angle']:
-            links.append('<p>'+stage+': '+' | '.join(f'<a href="fits/{group}/{stage}_xb{i}.png">xB {i}</a>' for i in range(1,5))+'</p>')
+        for stage in ('mass', 'momentum', 'pion_polar_angle_residual'):
+            filenames = [f'{stage}_xb{i}.png' for i in range(1, 5)]
+            if stage == 'pion_polar_angle_residual':
+                filenames = [name if (output/'fits'/group/name).exists()
+                             else name.replace(stage, 'angle') for name in filenames]
+            links.append('<p>'+stage.replace('_', ' ')+': '+' | '.join(
+                f'<a href="fits/{group}/{name}">xB {i}</a>' for i, name in enumerate(filenames, 1))+'</p>')
     links.append('<h2>Selected datasets</h2>')
     for r in sorted(reports,key=lambda r:r['dataset']):links.append(f'<p><a href="datasets/{r["dataset"]}.csv">{r["dataset"]}</a>: {r["selected_rows"]:,} combinations; unavailable bins: {r["unavailable_bins"]}</p>')
     (output/'index.html').write_text('<!doctype html><meta charset="utf-8"><title>Nominal channel selection</title><h1>Nominal preliminary channel selection</h1><a href="nominal_cuts.json">Versioned cut definitions</a>'+''.join(links))

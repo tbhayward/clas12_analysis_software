@@ -120,7 +120,7 @@ def plot_group(out,result):
         for i, ax in enumerate(axes.flat):
             ax.stairs(data['mass'][i], MASS_EDGES, color='.55', label='Before cuts')
             ax.stairs(data['mass_after_momentum_angle'][i], MASS_EDGES, color='tab:orange',
-                      label='After momentum and angle')
+                      label='After momentum and pion polar-angle cuts')
             ax.stairs(data['final_mass'][i], MASS_EDGES, color='tab:blue', label='After all three cuts')
             ax.set(title=f'Bin {i+1}', xlim=(.65, 1.35))
         axes.flat[0].legend(fontsize=7)
@@ -128,7 +128,7 @@ def plot_group(out,result):
         fig.suptitle(result['group'])
         fig.savefig(out/'mass_before_after.png', dpi=250)
         plt.close(fig)
-    for stage,label,limits,subtitle in [('mass',r'$M_{X,d}^{2}$ (GeV$^2$)',(.65,1.35),'Before exclusivity selection'),('momentum',r'$|\vec p_{\rm miss}|$ (GeV)',(0,1.0),'After missing-mass selection'),('angle',r'$\theta_{\rm measured}-\theta_{\rm predicted}$ (deg)',(-6,6),'After mass and momentum selection')]:
+    for stage,label,limits,subtitle in [('mass',r'$M_{X,d}^{2}$ (GeV$^2$)',(.65,1.35),'Before exclusivity selection'),('momentum',r'$|\vec p_{\rm miss}|$ (GeV)',(0,1.0),'After missing-mass selection'),('angle',r'$\theta_{\pi^-,\rm measured}-\theta_{\pi^-,\rm predicted}$ (deg)',(-6,6),'After mass and momentum selection')]:
         with np.load(out/'histograms.npz') as data:all_hist=data[stage]
         edges=EDGES[stage];width=edges[1]-edges[0]
         for xi in range(4):
@@ -156,10 +156,12 @@ def plot_group(out,result):
                     if f['usable']:
                         amp,mu,sigma=f['parameters'];x=np.linspace(-3.5,3.5,400)
                         ax.plot(x,amp*np.exp(-.5*((x-mu)/sigma)**2),color='tab:red',lw=1.3)
+                        ax.axvspan(mu-2*sigma, mu+2*sigma, color='tab:green', alpha=.09)
                         notes.append(rf'$\mu$={mu:.2f}, $\sigma$={sigma:.2f} deg')
                 ax.text(.97,.96,'\n'.join(notes),ha='right',va='top',transform=ax.transAxes,fontsize=8,bbox=dict(facecolor='white',alpha=.85,edgecolor='none'))
                 ax.set(title=f'Bin {b+1}: {TP[ti]:.2f} ≤ −t′ < {TP[ti+1]:.2f}',xlabel=label,ylabel='Combinations / bin',xlim=shown)
                 center=(edges[:-1]+edges[1:])/2;h=hist[(center>=shown[0])&(center<=shown[1])]
                 ax.set_ylim(0,max(1,float(h.max())*1.28));ax.spines[['top','right']].set_visible(False)
             fig.suptitle(f'{result["group"]} | {XB[xi]:.2f} ≤ xB < {XB[xi+1]:.2f}\n{subtitle}',fontsize=13)
-            fig.savefig(out/f'{stage}_xb{xi+1}.png',dpi=150);plt.close(fig)
+            filename = 'pion_polar_angle_residual' if stage == 'angle' else stage
+            fig.savefig(out/f'{filename}_xb{xi+1}.png',dpi=150);plt.close(fig)
