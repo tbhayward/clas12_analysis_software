@@ -86,6 +86,9 @@ def main():
     os.environ.setdefault('MPLBACKEND', 'Agg')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', required=True, type=Path, help='Completed analysis directory')
+    parser.add_argument('--output', type=Path,
+                        default=Path(__file__).resolve().parents[1]/'output_preliminary_revised',
+                        help='Release directory that receives internal/closure_diagnostics')
     parser.add_argument('--trento-window', type=float, default=20.,
                         help='Trial half-width in degrees')
     args = parser.parse_args()
@@ -97,10 +100,11 @@ def main():
         renamed = previous.with_name(previous.name.replace('angle_xb', 'pion_polar_angle_residual_xb'))
         if not renamed.exists():
             previous.rename(renamed)
-    output = selection/'closure_diagnostics'
+    output = args.output/'internal/closure_diagnostics'
     for name, item in registry['files'].items():
         if name.endswith(('_D2', '_ND3', '_C')):
             analyze(name, item['path'], registry['tree'], output/name, args.trento_window)
+    print(f'Closure diagnostics saved in {output.resolve()}', flush=True)
     (output/'settings.json').write_text(json.dumps(dict(
         cutset_id=registry['cutset_id'], trento_half_width_deg=args.trento_window), indent=2)+'\n')
 
