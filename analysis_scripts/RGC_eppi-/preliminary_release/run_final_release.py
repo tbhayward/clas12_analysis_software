@@ -383,7 +383,11 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
     mass_labels = (r'$M(p\pi^+_{\rm assumed})$',r'$M(\pi^-\pi^+_{\rm assumed})$')
     profiles, profile_axes = plt.subplots(2, 2, figsize=(10,7), layout='constrained')
     profile_edges = (np.linspace(1,1.4,9), np.linspace(.25,2.2,40))
+    detected, detected_axes = plt.subplots(1, 2, figsize=(10, 4), layout='constrained')
+    detected_edges = np.linspace(1.075, 2.8, 116)
+    low_t_edges = projections['minus_tprime'][1][:2]
     for names, label in ((PERIODS[:3],'RGB'), (PERIODS[3:],'RGC')):
+        detected_counts = np.zeros((2, len(detected_edges)-1), dtype=int)
         edges = [np.linspace(1,2.5,151), np.linspace(2*MPI,2.5,209)]
         total = np.zeros(2,dtype=int)
         above_old_edge = 0
@@ -394,6 +398,10 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
             with uproot.open(registry['files'][name]['path']) as root:
                 for a in root[registry['tree']].iterate(columns,library='np',step_size='32 MB'):
                     electron, proton, pion = (track(a,p,m) for p,m in [('e',ME),('p1',MP),('p2',MPI)])
+                    detected_mass = np.sqrt(np.maximum(0, mass2(proton+pion)))
+                    low_t = (-a['tprime'] >= low_t_edges[0]) & (-a['tprime'] < low_t_edges[1])
+                    detected_counts[0] += np.histogram(detected_mass, detected_edges)[0]
+                    detected_counts[1] += np.histogram(detected_mass[low_t], detected_edges)[0]
                     missing = -(electron+proton+pion)[:,1:]
                     missing[:,2] += np.sqrt(a['beam_energy']**2-ME**2)
                     positive = np.column_stack((np.sqrt(MPI**2+(missing**2).sum(axis=1)),missing))
@@ -410,6 +418,8 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
                                 moments[i][j][order] += np.histogram(
                                     mass[finite], profile_edges[i], weights=values[finite]**order)[0]
                             correlations[i][j] += np.histogram2d(values,mass,bins=(bins,edges[i]))[0]
+        for ax, hist in zip(detected_axes, detected_counts):
+            ax.stairs(hist/max(hist.sum(), 1), detected_edges, label=label)
         for ax, bins, hist, n in zip(axes,edges,counts,total):
             ax.stairs(hist/max(n,1),bins,label=label)
         print(f'{label}: {above_old_edge:,} dipion entries above 1.8 GeV, '
@@ -456,6 +466,11 @@ def diagnostics(source, out, run_info, projections, rows, identity, groups=None)
         ax.set(xlabel=label+' (GeV)',ylabel='Fraction of selected combinations per bin')
         ax.legend()
     fig.savefig(missing_pion/'assumed_missing_pi_plus.png',dpi=300)
+    for ax, title in zip(detected_axes, ('All nominal bins', r'Lowest $-t^\prime$ bin')):
+        ax.set(title=title, xlabel=r'$M(p\pi^-)$ (GeV)', ylabel='Fraction per bin')
+        ax.legend()
+    detected.savefig(missing_pion/'detected_proton_pion_mass.png', dpi=300)
+    plt.close(detected)
     plt.close(fig)
 
 

@@ -14,7 +14,7 @@ AXES = (
     ('xB', np.linspace(.1, .6, 10), r'$x_B$'),
     ('pT2', np.r_[np.arange(0., .91, .15), np.arange(1., 1.81, .1)], r'$p_{T,\pi^-}$ (GeV)'),
     ('Q2', np.linspace(1.5, 6., 10), r'$Q^2$ (GeV$^2$)'),
-    ('missing_mass_squared', np.r_[np.arange(6, 15)/10, np.arange(15, 41, 2)/10, 4.],
+    ('missing_mass_squared', np.r_[np.arange(12, 30)/20, np.arange(15, 41, 2)/10, 4.],
      r'$M_{X,d}^2$ (GeV$^2$)'),
 )
 STEP = .0001
