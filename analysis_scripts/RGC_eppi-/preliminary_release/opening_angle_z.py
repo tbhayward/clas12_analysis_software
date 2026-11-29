@@ -24,6 +24,14 @@ VARIABLES = {
     'xF2': (r'Pion $x_F$', np.linspace(-1, 1, 81)),
     'delta_xF': (r'$x_F(\pi^-)-x_F(p)$', np.linspace(-2, 2, 81)),
 }
+PLOT_AXES = {
+    'opening_angle': ((0, 12), np.arange(0, 13, 3)),
+    'delta_phi': ((-24, 24), np.arange(-24, 25, 12)),
+    'z2': ((.5, 1.04), np.arange(.5, 1.01, .1)),
+    'xF1': ((-1, .30), np.arange(-1, .26, .25)),
+    'xF2': ((.25, 1), [.25, .50, .75, 1.00]),
+    'delta_xF': ((0, 2), np.arange(0, 2.01, .5)),
+}
 FIELDS = ('bin', 'theta', *VARIABLES)
 
 
@@ -49,12 +57,15 @@ def proton_xf(tracks):
     return 2 * parallel_cm / w
 
 
-def select_chunk(arrays, name, limits):
+def angular_candidates(arrays, name, limits, fine_bins=None):
     quality, bins = select(arrays, name)
     if name == 'RGB_fall2019_D2':
         quality &= ~((arrays['runnum'] >= 11284) & (arrays['runnum'] <= 11300))
-    tracks = {key: arrays[key][quality] for key in BRANCHES}
-    fine = bins[quality]
+    if fine_bins is not None:
+        quality &= np.isin(bins, fine_bins)
+    ids = np.flatnonzero(quality)
+    tracks = {key: arrays[key][ids] for key in BRANCHES}
+    fine = bins[ids]
     mass, momentum, theta = derive(tracks)
     keep = np.ones(len(fine), dtype=bool)
     for cut, values in (('mass', mass), ('momentum', momentum)):
@@ -65,8 +76,13 @@ def select_chunk(arrays, name, limits):
     nominal = (theta[keep] >= low[fine]) & (theta[keep] <= high[fine])
     tracks = {key: values[keep] for key, values in tracks.items()}
     angles = calculate(tracks)
+    return ids[keep], fine, nominal, tracks, angles
+
+
+def select_chunk(arrays, name, limits):
+    ids, fine, nominal, tracks, angles = angular_candidates(arrays, name, limits)
     proton = proton_xf(tracks)
-    z, pion = (arrays[key][quality][keep] for key in ('z2', 'xF2'))
+    z, pion = (arrays[key][ids] for key in ('z2', 'xF2'))
     return dict(bin=fine, theta=nominal, opening_angle=angles['cone'],
                 delta_phi=angles['delta_phi'], z2=z, xF1=proton, xF2=pion,
                 delta_xF=pion-proton)
@@ -143,11 +159,13 @@ def summarize(events):
     return rows
 
 
-def render(output, rows):
+def render(output, rows, histogram_edges):
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
 
-    for var, (label, edges) in VARIABLES.items():
+    for var, (label, _) in VARIABLES.items():
+        edges = histogram_edges[var]
+        limits, ticks = PLOT_AXES[var]
         fig, axes = plt.subplots(len(XB)-1, len(TP)-1, figsize=(15, 10.5),
                                  sharex=True, layout='constrained')
         selections = (('before', '-'),) if var == 'opening_angle' else (
@@ -170,7 +188,7 @@ def render(output, rows):
             t0, t1 = row['minus_tprime']
             ax.set_title(rf'${x0:.2f}\leq x_B<{x1:.2f}$, ${t0:.2f}\leq -t^\prime<{t1:.2f}$',
                          fontsize=8)
-            ax.set(xlim=(edges[0], edges[-1]), ylim=(0, None))
+            ax.set(xticks=ticks, xlim=limits, ylim=(0, None))
             ax.tick_params(labelsize=8)
         handles = [Line2D([], [], color=color, label=target) for target, color in STYLES.values()]
         if var == 'opening_angle':
@@ -189,10 +207,19 @@ def render(output, rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--source', type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--source', type=Path)
+    mode.add_argument('--plot-only', action='store_true',
+                      help='Regenerate PNGs from the study JSON already under --output')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--workers', type=int, default=12)
     args = parser.parse_args()
+    if args.plot_only:
+        output = args.output/'internal'/'opening_angle_z'
+        saved = json.loads((output/'opening_angle_z.json').read_text())
+        render(output, saved['bins'], saved['histogram_edges'])
+        print(f'Updated plots in {output.resolve()}', flush=True)
+        return
     if args.workers < 1:
         parser.error('Require at least one worker')
     registry = load_selected_inputs(args.source/'channel_selection/selected_inputs.json',
@@ -205,6 +232,7 @@ def main():
     with ProcessPoolExecutor(max_workers=min(args.workers, len(jobs))) as pool:
         rows = summarize(dict(pool.map(scan, jobs)))
     output = study_dir(args.output, 'opening_angle_z')
+    histogram_edges = {var: edges.tolist() for var, (_, edges) in VARIABLES.items()}
     save(output/'opening_angle_z.json', dict(
         cutset_id=registry['cutset_id'],
         selection='Nominal quality, missing-mass, and missing-momentum cuts. '
@@ -215,9 +243,9 @@ def main():
                       'in the stationary-neutron gamma*-n center of mass. '
                       'Pion xF is the stored xF2 branch.',
         sources={name: str(path) for name, path in paths.items()},
-        histogram_edges={var: edges.tolist() for var, (_, edges) in VARIABLES.items()},
+        histogram_edges=histogram_edges,
         bins=rows))
-    render(output, rows)
+    render(output, rows, histogram_edges)
     print(f'Opening-angle and hadron-kinematics diagnostics saved in {output.resolve()}', flush=True)
 
 
