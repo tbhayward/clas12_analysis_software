@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Repeat the projected extraction at one and three Gaussian-equivalent widths."""
+"""Repeat the preliminary extraction at one and three Gaussian-equivalent widths."""
 import argparse
 import csv
+import hashlib
 import json
 from pathlib import Path
 
@@ -50,6 +51,8 @@ def main():
     p.add_argument('--release', required=True, type=Path, help='Existing preliminary release')
     p.add_argument('--work', required=True, type=Path, help='Scratch directory for varied selected ROOT files')
     p.add_argument('--run-info', type=Path, default=BASE/'imports/clas12_run_info_ND3_source.csv')
+    p.add_argument('--reuse-selection', action='store_true',
+                   help='Reuse the saved 1 and 3 sigma selected files')
     p.add_argument('--workers', type=int, default=4)
     p.add_argument('--replicas', type=int, default=2000)
     args = p.parse_args()
@@ -62,22 +65,26 @@ def main():
     provenance = json.loads((args.release/'provenance.json').read_text())
     if provenance['identity']['cutset_id'] != registry['cutset_id']:
         raise ValueError('Release and source cuts disagree')
+    identity = provenance['identity']
+    if hashlib.sha256(args.run_info.read_bytes()).hexdigest() != identity['metadata_sha256']:
+        raise ValueError('Release and varied fits must use the same run metadata')
     cuts = json.loads(Path(registry['cut_file']).read_text())
     projections = provenance['projections']
     nominal = json.loads((args.release/'internal/target_comparison/rgb_projected_fits.json').read_text())
     with (args.release/'measurements.csv').open() as stream:
         rows = [dict(r, bin=int(r['bin']), value=float(r['value']), stat=float(r['stat']))
                 for r in csv.DictReader(stream)]
-    originals = {}
-    for name, item in registry['files'].items():
-        with uproot.open(item['path']) as root:
-            report = json.loads(str(root['selection_manifest']))
-        source = Path(report['source']['path'])
-        stat = source.stat()
-        if report['partial'] or (stat.st_size, stat.st_mtime_ns) != (
-                report['source']['size'], report['source']['mtime_ns']):
-            raise ValueError(f'{name}: loose source no longer matches the nominal export')
-        originals[name] = str(source)
+    if not args.reuse_selection:
+        originals = {}
+        for name, item in registry['files'].items():
+            with uproot.open(item['path']) as root:
+                report = json.loads(str(root['selection_manifest']))
+            source = Path(report['source']['path'])
+            stat = source.stat()
+            if report['partial'] or (stat.st_size, stat.st_mtime_ns) != (
+                    report['source']['size'], report['source']['mtime_ns']):
+                raise ValueError(f'{name}: loose source no longer matches the nominal export')
+            originals[name] = str(source)
 
     all_results = {}
     for width in (1, 3):
@@ -85,14 +92,22 @@ def main():
         work.mkdir(parents=True, exist_ok=True)
         cutfile = work/'nominal_cuts.json'
         payload = variation(cuts, Path(registry['cut_file']).parent/'fits', width)
-        save(cutfile, payload)
-        jobs = [(name, path, registry['tree'], str(cutfile), str(work), '100 MB', None)
-                for name, path in originals.items()]
-        exports = parallel(export_dataset, jobs, args.workers)
         selected = work/'selected_inputs.json'
-        save(selected, dict(tree=registry['tree'], cut_file=cutfile.name, cutset_id=payload['cutset_id'],
-                           files={r['dataset']: dict(path=r['selected_file'], selected_rows=r['selected_rows'],
-                                                    unavailable_bins=r['unavailable_bins']) for r in exports}))
+        if args.reuse_selection:
+            saved_cuts = json.loads(cutfile.read_text())
+            if saved_cuts['cutset_id'] != payload['cutset_id']:
+                raise ValueError(f'{width} sigma selected files do not match the current calibration')
+            saved_registry = json.loads(selected.read_text())
+            if saved_registry['cutset_id'] != saved_cuts['cutset_id']:
+                raise ValueError(f'{width} sigma selected registry has a different cut set')
+        else:
+            save(cutfile, payload)
+            jobs = [(name, path, registry['tree'], str(cutfile), str(work), '100 MB', None)
+                    for name, path in originals.items()]
+            exports = parallel(export_dataset, jobs, args.workers)
+            save(selected, dict(tree=registry['tree'], cut_file=cutfile.name, cutset_id=payload['cutset_id'],
+                               files={r['dataset']: dict(path=r['selected_file'], selected_rows=r['selected_rows'],
+                                                        unavailable_bins=r['unavailable_bins']) for r in exports}))
         varied, _, _, audit = load_inputs(selected, args.run_info)
         metadata = read_rows(args.run_info)
         groups = {name: read_selected_group(name, varied, metadata)[0] for name in PERIODS}
@@ -118,12 +133,18 @@ def main():
                     else:
                         entry[scope] = fit(sample, factor, fixed_uu=(0., 0.))
                 results[axis].append(entry)
-        all_results[f'{width}sigma'] = dict(cutset_id=payload['cutset_id'], projections=results)
-        save(work/'projected_fits.json', all_results[f'{width}sigma'])
+        fine = []
+        for b in range(1, len(provenance['xB_edges'][:-1])*len(provenance['fine_tprime_edges'][:-1])+1):
+            sample = slices(groups, PERIODS[:3], [b])
+            fine.append(dict(bin=b, **fit(sample, (1., 0.), fixed_uu=(0., 0.))))
+        all_results[f'{width}sigma'] = dict(cutset_id=payload['cutset_id'], projections=results, rgb_2d=fine)
+        if not args.reuse_selection:
+            save(work/'projected_fits.json', all_results[f'{width}sigma'])
+        print(f'Completed {width} sigma projected and fine-bin fits', flush=True)
 
     directory = args.release/'internal/exclusivity'
     directory.mkdir(parents=True, exist_ok=True)
-    save(directory/'exclusivity_sigma_lu.json', all_results)
+    save(directory/'exclusivity_sigma_lu.json', dict(identity=identity, **all_results))
     plot_exclusivity_comparison(directory/'exclusivity_sigma_lu.png', projections, nominal, rows,
                                 [(r'$1\sigma$', all_results['1sigma']['projections']),
                                  (r'$3\sigma$', all_results['3sigma']['projections'])])
