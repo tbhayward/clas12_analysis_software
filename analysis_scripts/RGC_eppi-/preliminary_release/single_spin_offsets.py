@@ -257,15 +257,17 @@ def fa22_differences(results, projections):
     return comparisons
 
 
+SOLENOID_OBSERVABLES = {
+    'LU_sin_phi': r'$F_{LU}^{\sin\phi}/F_{UU}$',
+    'UL_lab_sin_phi': r'$F_{UL,\rm lab}^{\sin\phi}/F_{UU}$',
+    'UL_lab_sin_2phi': r'$F_{UL,\rm lab}^{\sin 2\phi}/F_{UU}$',
+    'LL_lab': r'$F_{LL,\rm lab}/F_{UU}$',
+    'LL_lab_cos_phi': r'$F_{LL,\rm lab}^{\cos\phi}/F_{UU}$',
+}
+
+
 def save_solenoid_comparison(out, results, projections, periods, split_audit, identity):
-    observables = {
-        'LU_sin_phi': r'$F_{LU}^{\sin\phi}/F_{UU}$',
-        'UL_lab_sin_phi': r'$F_{UL,\rm lab}^{\sin\phi}/F_{UU}$',
-        'UL_lab_sin_2phi': r'$F_{UL,\rm lab}^{\sin 2\phi}/F_{UU}$',
-        'LL_lab': r'$F_{LL,\rm lab}/F_{UU}$',
-        'LL_lab_cos_phi': r'$F_{LL,\rm lab}^{\cos\phi}/F_{UU}$',
-    }
-    checks = {axis: period_compatibility(results, axis, 'fixed', periods, observables)
+    checks = {axis: period_compatibility(results, axis, 'fixed', periods, SOLENOID_OBSERVABLES)
               for axis in projections}
     directory = study_dir(out, 'fa22_solenoid')
     save(directory/'fa22_solenoid.json',
@@ -273,6 +275,12 @@ def save_solenoid_comparison(out, results, projections, periods, split_audit, id
               rgc_period_compatibility=checks, fa22_charge_and_yield=split_audit,
               fa22_post_minus_pre=fa22_differences(results, projections)))
 
+    plot_solenoid_comparison(directory, results, projections, periods, checks)
+    print(f'Saved solenoid comparison in {directory}')
+
+
+def plot_solenoid_comparison(directory, results, projections, periods, checks):
+    observables = SOLENOID_OBSERVABLES
     fig, axes = plt.subplots(len(observables), 2, sharex='col', sharey='row', figsize=(9, 11),
                              layout='constrained')
     for col, (axis, (_, edges)) in enumerate(projections.items()):
@@ -281,14 +289,26 @@ def save_solenoid_comparison(out, results, projections, periods, split_audit, id
         for row, (obs, label) in enumerate(observables.items()):
             ax = axes[row, col]
             ax.axhline(0, color='.7', lw=1)
+            limit = 1. if obs.startswith('LL_') else .4
+            ax.set_ylim(-limit, limit)
+            ax.set_yticks(np.linspace(-limit, limit, 5))
             for i, scope in enumerate(periods):
                 fits = [results[axis, b, scope]['fixed'] for b in range(1, len(edges))]
                 j = fits[0]['names'].index(obs)
-                ax.errorbar(centers + (i-1.5)*step, [f['values'][j] for f in fits],
-                            yerr=[f['errors'][j] for f in fits], marker=['s', 'o', 'D', '^'][i],
-                            linestyle='none', capsize=3, label=LABELS[scope])
+                x = centers + (i-1.5)*step
+                values = np.array([f['values'][j] for f in fits])
+                errors = np.array([f['errors'][j] for f in fits])
+                series = ax.errorbar(x, values, yerr=errors, marker=['s', 'o', 'D', '^'][i],
+                                     linestyle='none', capsize=3, label=LABELS[scope])
+                for mask, boundary, marker in ((values+errors > limit, limit, '^'),
+                                               (values-errors < -limit, -limit, 'v')):
+                    ax.plot(x[mask], np.full(mask.sum(), boundary*.94), marker=marker,
+                            color=series.lines[0].get_color(), linestyle='none', ms=4)
             c = checks[axis][obs]
-            ax.set_title(rf"$\chi^2/\mathrm{{ndf}}={c['chi2']:.1f}/{c['ndf']}$, $p={c['p']:.3g}$",
+            ratio = c['chi2']/c['ndf']
+            mantissa, exponent = f"{c['p']:.2e}".split('e')
+            probability = f"{c['p']:.3g}" if c['p'] >= .001 else rf"{mantissa}\times10^{{{int(exponent)}}}"
+            ax.set_title(rf"$\chi^2/\mathrm{{ndf}}={c['chi2']:.1f}/{c['ndf']}={ratio:.2f}$, $p={probability}$",
                          loc='left', fontsize=10)
             if col == 0:
                 ax.set_ylabel(label)
@@ -297,17 +317,29 @@ def save_solenoid_comparison(out, results, projections, periods, split_audit, id
     fig.legend(handles, labels, loc='outside upper center', ncol=4, frameon=False, fontsize=9)
     fig.savefig(directory/'rgc_solenoid_comparison.png', dpi=230)
     plt.close(fig)
-    print(f'Saved solenoid comparison in {directory}')
+
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--source', required=True, type=Path, help='Completed selection and dilution analysis')
+    parser.add_argument('--source', type=Path, help='Completed selection and dilution analysis')
     parser.add_argument('--output', required=True, type=Path, help='Existing preliminary release output')
     parser.add_argument('--run-info', type=Path, default=BASE/'imports/clas12_run_info_ND3_source.csv')
     parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--split-fa22', action='store_true',
                         help='Separate Fall 2022 solenoid settings and their charge exposures')
+    parser.add_argument('--replot-fa22', action='store_true', help='Redraw the existing solenoid comparison')
     args = parser.parse_args()
+    if args.replot_fa22:
+        directory = args.output/'internal/fa22_solenoid'
+        stored = json.loads((directory/'fa22_solenoid.json').read_text())
+        fits = {(row['axis'], row['bin'], row['scope']): row for row in stored['fits']}
+        periods = [RGC[0], *FA22_PARTS, RGC[2]]
+        plot_solenoid_comparison(directory, fits, stored['projections'], periods,
+                                 stored['rgc_period_compatibility'])
+        return
+    if args.source is None:
+        parser.error('--source is required for fitting')
     if args.workers < 1:
         parser.error('--workers must be positive')
 
