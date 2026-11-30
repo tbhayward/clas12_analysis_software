@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plot neutron-reference missing masses for nominal samples and exclusivity diagnostics."""
+"""Plot missing masses for nominal samples and exclusivity diagnostics."""
 import argparse
 import json
 from pathlib import Path
@@ -29,9 +29,10 @@ SPECTRA = (
     ('e_pim', r"e'\pi^-", np.linspace(-1, 5, 121)),
 )
 DISPLAY_LIMITS = {
-    'ep_pim': (-0.3, 0.1),
+    'ep_pim': (-0.08, 0.025),
     'e_pim': (0, 3),
 }
+RECOIL_REFERENCE = {'ep_pim': 'n', 'ep': 'p', 'e_pim': 'p', 'deuteron': 'd'}
 RESONANCE_REFERENCES = {
     'ep': (0.77526, r'$m_{\rho^0}^2$'),
     'e_pim': (1.232, r'$m_{\Delta^{++}}^2$'),
@@ -44,7 +45,9 @@ def recoil_masses(arrays):
     beam = arrays['beam_energy']
     recoil[:, 0] += beam + MN
     recoil[:, 3] += np.sqrt(beam**2 - ME**2)
-    return [mass2(v) for v in (recoil - proton - pion, recoil - proton, recoil - pion)]
+    neutron_closure = mass2(recoil - proton - pion)
+    recoil[:, 0] += MP - MN
+    return [neutron_closure, mass2(recoil - proton), mass2(recoil - pion)]
 
 
 def empty_histograms(spectra):
@@ -100,9 +103,11 @@ def plot(out, sample, groups, counts, totals):
         labels = sorted(handles_by_label)
         fig.legend([handles_by_label[label] for label in labels], labels, loc='lower center',
                    ncol=len(groups), title=r"$-t'$ (GeV$^2$)", frameon=False)
-        fig.supxlabel(rf'$M_{{X,n}}^2({particles})$ (GeV$^2$)', y=.115)
+        reference = RECOIL_REFERENCE[key]
+        fig.supxlabel(rf'$M_{{X,{reference}}}^2({particles})$ (GeV$^2$)', y=.115)
         fig.supylabel('Fraction of selected combinations per mass bin')
-        fig.suptitle(f'{sample} · neutron at rest')
+        target = 'neutron' if reference == 'n' else 'proton'
+        fig.suptitle(f'{sample} · {target} at rest')
         fig.tight_layout(rect=(.02, .14, 1, .95))
         fig.savefig(out / f'{sample.split()[0].lower()}_selected_mx2_{key}.png', dpi=300)
         plt.close(fig)
@@ -169,7 +174,7 @@ def plot_exclusivity(output, registry):
                 ax.set(title=f'Bin {i+1}', xlim=limits)
                 mark_resonance(ax, key)
             panels.flat[0].legend(fontsize=7)
-            reference = 'd' if key == 'deuteron' else 'n'
+            reference = RECOIL_REFERENCE[key]
             fig.supxlabel(rf'$M_{{X,{reference}}}^2({particles})$ (GeV$^2$)')
             fig.supylabel('Combinations per mass bin')
             fig.suptitle(group)
