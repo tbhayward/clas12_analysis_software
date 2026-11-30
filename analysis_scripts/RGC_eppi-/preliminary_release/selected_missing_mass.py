@@ -24,6 +24,10 @@ SPECTRA = (
     ('ep', r"e'p'", np.linspace(-1, 3, 101)),
     ('e_pim', r"e'\pi^-", np.linspace(-1, 5, 121)),
 )
+DISPLAY_LIMITS = {
+    'ep_pim': (-0.3, 0.1),
+    'e_pim': (0, 3),
+}
 RESONANCE_REFERENCES = {
     'ep': (0.77526, r'$m_{\rho^0}^2$'),
     'e_pim': (1.232, r'$m_{\Delta^{++}}^2$'),
@@ -67,6 +71,7 @@ def plot(out, sample, groups, counts, totals):
     for (key, particles, edges), hist in zip(SPECTRA, counts):
         fig, panels = plt.subplots(2, 2, figsize=(10.5, 7.0), sharex=True)
         hist = hist.reshape(4, 6, -1)
+        limits = DISPLAY_LIMITS.get(key, (edges[0], edges[-1]))
         colors = plt.get_cmap('tab10').colors
         for xi, ax in enumerate(panels.flat):
             for columns, color in zip(groups, colors):
@@ -76,7 +81,7 @@ def plot(out, sample, groups, counts, totals):
                 spectrum = hist[xi, list(columns)].sum(axis=0)
                 lo, hi = TP[columns[0]], TP[columns[-1] + 1]
                 ax.stairs(spectrum / n, edges, color=color, label=f'{lo:.2f}–{hi:.2f}')
-            ax.set(title=rf'${XB[xi]:.2f}\leq x_B<{XB[xi+1]:.2f}$', xlim=(edges[0], edges[-1]))
+            ax.set(title=rf'${XB[xi]:.2f}\leq x_B<{XB[xi+1]:.2f}$', xlim=limits)
             if key in RESONANCE_REFERENCES:
                 mass, label = RESONANCE_REFERENCES[key]
                 ax.axvline(mass**2, color='.3', linestyle='--', linewidth=1, zorder=2)
@@ -97,7 +102,7 @@ def plot(out, sample, groups, counts, totals):
         fig.savefig(out / f'{sample.split()[0].lower()}_selected_mx2_{key}.png', dpi=300)
         plt.close(fig)
         outside = totals.sum() - hist.sum()
-        print(f'{sample} {key}: {totals.sum():,} selected, {outside:,} outside the plot range', flush=True)
+        print(f'{sample} {key}: {totals.sum():,} selected, {outside:,} outside the histogram range', flush=True)
 
 
 def main():
