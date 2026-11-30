@@ -10,7 +10,7 @@ from inputs import PERIODS
 from likelihood import NAMES
 HERE=Path(__file__).resolve().parent
 PANELS=[0,1,3,4,5,6,7]
-LABELS=[r'$F_{UU}^{\cos\phi}/F_{UU}$',r'$F_{UU}^{\cos2\phi}/F_{UU}$',r'$F_{LU}^{\sin\phi}/F_{UU}$',r'$F_{UL,\mathrm{lab}}^{\sin\phi}/F_{UU}$',r'$F_{UL,\mathrm{lab}}^{\sin2\phi}/F_{UU}$',r'$F_{LL,\mathrm{lab}}/F_{UU}$',r'$F_{LL,\mathrm{lab}}^{\cos\phi}/F_{UU}$']
+LABELS=[r'$F_{UU}^{\cos\phi}/F_{UU}$',r'$F_{UU}^{\cos2\phi}/F_{UU}$',r'$F_{LU}^{\sin\phi}/F_{UU}$',r'$F_{UL,\mathrm{lab}}^{\sin\phi}/F_{UU}$',r'$F_{UL,\mathrm{lab}}^{\sin(2\phi)}/F_{UU}$',r'$F_{LL,\mathrm{lab}}/F_{UU}$',r'$F_{LL,\mathrm{lab}}^{\cos\phi}/F_{UU}$']
 XB=[.10,.25,.35,.45,.60]
 TP=np.array([.05,.25,.45,.65,.85,1.05,1.25])
 COLORS=['#0072B2','#56B4E9','#009E73','#D55E00','#CC79A7','#E69F00']

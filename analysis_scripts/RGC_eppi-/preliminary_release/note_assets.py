@@ -7,7 +7,7 @@ def make_assets(out,rows,means,meta,dfrows):
  note=out/'overleaf_additions';fig=note/'figures/results';fig.mkdir(parents=True,exist_ok=True)
  for p in (out/'figures').glob('*.png'):shutil.copy2(p,fig/p.name)
  s=note/'sections/generated';s.mkdir(parents=True,exist_ok=True)
- names={'lu1':r'$F_{LU}^{\sin\phi}/F_{UU}$','ul1':r'$F_{UL,\mathrm{lab}}^{\sin\phi}/F_{UU}$','ul2':r'$F_{UL,\mathrm{lab}}^{\sin2\phi}/F_{UU}$'}
+ names={'lu1':r'$F_{LU}^{\sin\phi}/F_{UU}$','ul1':r'$F_{UL,\mathrm{lab}}^{\sin\phi}/F_{UU}$','ul2':r'$F_{UL,\mathrm{lab}}^{\sin(2\phi)}/F_{UU}$'}
  for obs in names:
   text=[r'\begin{longtable}{rrrrr}',r'\caption{'+names[obs]+r'. Statistical uncertainties include dilution propagation where applicable.}\label{tab:release_'+obs+r'}\\',r'\toprule',r'$x_B$ interval & $-t^\prime$ interval & $\langle-t^\prime\rangle$ & Ratio & Statistical error\\',r'\midrule\endfirsthead',r'\toprule $x_B$ interval & $-t^\prime$ interval & $\langle-t^\prime\rangle$ & Ratio & Statistical error\\\midrule\endhead']
   xb=[.10,.25,.35,.45,.60]

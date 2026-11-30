@@ -9,11 +9,12 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 NAMES = ['LU_sin_phi','UL_lab_sin_phi','UL_lab_sin_2phi','LL_lab','LL_lab_cos_phi']
-LABELS = [r'$F_{LU}^{\sin\phi}/F_{UU}$',r'$F_{UL,lab}^{\sin\phi}/F_{UU}$',r'$F_{UL,lab}^{\sin2\phi}/F_{UU}$',r'$F_{LL,lab}/F_{UU}$',r'$F_{LL,lab}^{\cos\phi}/F_{UU}$']
+LABELS = [r'$F_{LU}^{\sin\phi}/F_{UU}$',r'$F_{UL,\mathrm{lab}}^{\sin\phi}/F_{UU}$',r'$F_{UL,\mathrm{lab}}^{\sin(2\phi)}/F_{UU}$',r'$F_{LL,\mathrm{lab}}/F_{UU}$',r'$F_{LL,\mathrm{lab}}^{\cos\phi}/F_{UU}$']
 MODELS = ['free','step1_2','step1_2_3']
 COLORS = ['#222222','#d62728','#1f77b4']
 MARKERS = ['o','s','^']
-LEGENDS = ['LL cosφ free','LL cosφ fixed: BM stage 2','LL cosφ fixed: BM stage 3']
+LL_COS = r'$F_{LL,\mathrm{lab}}^{\cos\phi}/F_{UU}$'
+LEGENDS = [f'{LL_COS} free', f'{LL_COS} fixed (BM stage 2)', f'{LL_COS} fixed (BM stage 3)']
 
 
 def products(out, results, provenance, dfrows, fine_folder):
@@ -83,7 +84,7 @@ def products(out, results, provenance, dfrows, fine_folder):
             for ax in axes.flat:ax.set_ylim(-limit,limit)
             handles,labels = axes.flat[0].get_legend_handles_labels()
             fig.legend(handles,labels,loc='lower center',ncol=1,frameon=False)
-            fig.suptitle('π− three-bin LL cosφ constraint study: '+LABELS[NAMES.index(name)])
+            fig.suptitle('π− three-bin double-spin constraint study: '+LABELS[NAMES.index(name)])
             fig.tight_layout(rect=[0,.13,1,.95])
             fig.savefig(figures/(name+('_shifts' if shifted else '_comparison')+'.png'),dpi=180)
             plt.close(fig)

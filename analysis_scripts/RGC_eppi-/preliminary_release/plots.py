@@ -7,7 +7,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 OBS=['lu1','ul1','ul2']
-LABELS={'lu1':r'$F_{LU}^{\sin\phi}/F_{UU}$','ul1':r'$F_{UL,\mathrm{lab}}^{\sin\phi}/F_{UU}$','ul2':r'$F_{UL,\mathrm{lab}}^{\sin2\phi}/F_{UU}$'}
+LABELS={'lu1':r'$F_{LU}^{\sin\phi}/F_{UU}$','ul1':r'$F_{UL,\mathrm{lab}}^{\sin\phi}/F_{UU}$','ul2':r'$F_{UL,\mathrm{lab}}^{\sin(2\phi)}/F_{UU}$'}
 NAMES={'lu1':'LU_sin_phi','ul1':'UL_sin_phi','ul2':'UL_sin_2phi'}
 PARAM={'lu1':'LU_sin_phi','ul1':'UL_lab_sin_phi','ul2':'UL_lab_sin_2phi'}
 KEYS={'lu1':'A_LU_sinphi','ul1':'A_UL_sinphi','ul2':'A_UL_sin2phi'}
@@ -114,4 +114,4 @@ def make_plots(out,rows,periods,source,theory,dpi):
   ax.set(xlim=(0,1.3),ylim=(0,1),xlabel=r"$-t^\prime$ (GeV$^2$)",ylabel='ND3 dilution factor',title=f'{XB[xi]:.2f} < xB < {XB[xi+1]:.2f}');ax.grid(alpha=.12)
  finish(fig,'dilution_12_bins.png')
  links=''.join(f'<p><a href="figures/{p.name}">{p.stem}</a></p>' for p in sorted(figures.glob('*.png')))
- (out/'index.html').write_text('<!doctype html><meta charset="utf-8"><h1>π− preliminary release</h1><p>Fine LU, three-bin UL. Statistical errors. LL amplitudes float but are not displayed.</p>'+links)
+ (out/'index.html').write_text('<!doctype html><meta charset="utf-8"><h1>π− preliminary release</h1><p>Fine beam-spin bins and three target-spin bins. Error bars are statistical.</p>'+links)

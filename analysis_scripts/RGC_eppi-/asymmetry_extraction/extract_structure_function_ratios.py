@@ -52,7 +52,7 @@ def products(output,results,registry_path=None):
     labels=['RGB Sp19','RGB Fa19','RGB Sp20','RGC Su22','RGC Fa22','RGC Sp23']
     colors=['#0072B2','#56B4E9','#009E73','#D55E00','#CC79A7','#E69F00']
     markers=['o','s','^','D','v','P']
-    titles=[r'$F_{UU}^{\cos\phi}/F_{UU}$',r'$F_{UU}^{\cos2\phi}/F_{UU}$',r'$F_{LU}^{\sin\phi}/F_{UU}$',r'$F_{UL,lab}^{\sin\phi}/F_{UU}$',r'$F_{UL,lab}^{\sin2\phi}/F_{UU}$',r'$F_{LL,lab}/F_{UU}$',r'$F_{LL,lab}^{\cos\phi}/F_{UU}$']
+    titles=[r'$F_{UU}^{\cos\phi}/F_{UU}$',r'$F_{UU}^{\cos2\phi}/F_{UU}$',r'$F_{LU}^{\sin\phi}/F_{UU}$',r'$F_{UL,\mathrm{lab}}^{\sin\phi}/F_{UU}$',r'$F_{UL,\mathrm{lab}}^{\sin(2\phi)}/F_{UU}$',r'$F_{LL,\mathrm{lab}}/F_{UU}$',r'$F_{LL,\mathrm{lab}}^{\cos\phi}/F_{UU}$']
     xedges=[.10,.25,.35,.45,.60];x=np.arange(.15,1.25,.2)
     rows=[]
     for result in results:

@@ -73,11 +73,13 @@ def save(path, data):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--source', type=Path, required=True, help='Completed loose analysis directory')
+    p.add_argument('--source', type=Path, help='Completed loose analysis directory')
     p.add_argument('--output', type=Path, default=BASE/'output_preliminary_final')
     p.add_argument('--run-info', type=Path, default=BASE/'imports/clas12_run_info_ND3_source.csv')
     p.add_argument('--workers', type=int, default=4)
     p.add_argument('--replicas', type=int, default=2000)
+    p.add_argument('--replot-asymmetries', action='store_true',
+                   help='Redraw the asymmetry figures from saved release CSV and binning')
     p.add_argument('--refresh-plots', action='store_true', help='Reuse saved release fits and dilution; rerun internal diagnostics')
     p.add_argument('--loose-input-root', type=Path,
                    help='Also run the pre-exclusivity BSA study from these loose ROOT files')
@@ -86,6 +88,15 @@ def main():
     a = p.parse_args()
     if a.workers < 1 or a.replicas < 2:
         p.error('Require positive workers and at least two replicas')
+    if a.replot_asymmetries:
+        with (a.output/'measurements.csv').open() as stream:
+            rows = [dict(row, bin=int(row['bin']), value=float(row['value']), stat=float(row['stat']))
+                    for row in csv.DictReader(stream)]
+        provenance = json.loads((a.output/'provenance.json').read_text())
+        plot_asymmetries(a.output, rows, provenance['projections'])
+        return
+    if a.source is None:
+        p.error('--source is required unless redrawing saved asymmetries')
     source = a.source.resolve()
     out = a.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -247,15 +258,12 @@ def dilution_checks(inputs, replicas):
     return periods, summarize(transfer, transfer_draws)
 
 
-def plot(out, rows, projections, source):
+def plot_asymmetries(out, rows, projections):
     import matplotlib.pyplot as plt
     from plots import mark
-    import uproot
-    from selection import load_selected_inputs
-    registry = load_selected_inputs(source/'channel_selection/selected_inputs.json')
 
     labels = [r'$F_{LU}^{\sin\phi}/F_{UU}$', r'$F_{UL,\mathrm{lab}}^{\sin\phi}/F_{UU}$',
-              r'$F_{UL,\mathrm{lab}}^{\sin 2\phi}/F_{UU}$', r'$F_{LL,\mathrm{lab}}/F_{UU}$',
+              r'$F_{UL,\mathrm{lab}}^{\sin(2\phi)}/F_{UU}$', r'$F_{LL,\mathrm{lab}}/F_{UU}$',
               r'$F_{LL,\mathrm{lab}}^{\cos\phi}/F_{UU}$']
 
     def points(ax, sample, centers):
@@ -287,6 +295,16 @@ def plot(out, rows, projections, source):
         fig.savefig(out/f'RGC_{axis}.png', dpi=300)
         plt.close(fig)
 
+
+def plot(out, rows, projections, source):
+    import matplotlib.pyplot as plt
+    import uproot
+    from selection import load_selected_inputs
+
+    plot_asymmetries(out, rows, projections)
+    registry = load_selected_inputs(source/'channel_selection/selected_inputs.json')
+    for axis, (_, edges) in projections.items():
+        centers = {i+1: (lo+hi)/2 for i, (lo, hi) in enumerate(zip(edges, edges[1:]))}
         diagnostics = json.loads((out/f'dilution_{axis}.json').read_text())
         dilution = diagnostics['bins']
         fig, ax = plt.subplots(figsize=(6, 4))

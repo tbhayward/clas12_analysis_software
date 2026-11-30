@@ -8,7 +8,7 @@ import matplotlib.pyplot as plt
 NAMES=['UU_cos_phi','UU_cos_2phi','LU_sin_phi','UL_lab_sin_phi','UL_lab_sin_2phi','LL_lab','LL_lab_cos_phi']
 MODELS=['zero','step1_2','step1_2_3'];LABELS=['UU = 0','UU = BM longitudinal/pole + chiral-odd','UU = full BM']
 COLORS=['#222222','#d62728','#1f77b4'];MARKERS=['o','s','^']
-TEX=[r'$F_{LU}^{\sin\phi}/F_{UU}$',r'$F_{UL,\mathrm{lab}}^{\sin\phi}/F_{UU}$',r'$F_{UL,\mathrm{lab}}^{\sin2\phi}/F_{UU}$',r'$F_{LL,\mathrm{lab}}/F_{UU}$',r'$F_{LL,\mathrm{lab}}^{\cos\phi}/F_{UU}$']
+TEX=[r'$F_{LU}^{\sin\phi}/F_{UU}$',r'$F_{UL,\mathrm{lab}}^{\sin\phi}/F_{UU}$',r'$F_{UL,\mathrm{lab}}^{\sin(2\phi)}/F_{UU}$',r'$F_{LL,\mathrm{lab}}/F_{UU}$',r'$F_{LL,\mathrm{lab}}^{\cos\phi}/F_{UU}$']
 XB=[(.1,.25),(.25,.35),(.35,.45),(.45,.6)]
 
 def summarize(out,results,means,baseline_fine,baseline_coarse):

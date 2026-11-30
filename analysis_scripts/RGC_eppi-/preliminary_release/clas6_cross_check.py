@@ -243,8 +243,10 @@ def integrated(output, data, groups, masks, inputs, replicas):
 
 def plot(output, axis, edges, rows):
     import matplotlib.pyplot as plt
-    labels = [r'$F_{UL}^{\sin\phi}/F_{UU}$', r'$F_{UL}^{\sin2\phi}/F_{UU}$',
-              r'$F_{LL}/F_{UU}$', r'$F_{LL}^{\cos\phi}/F_{UU}$']
+    labels = [r'$F_{UL,\mathrm{lab}}^{\sin\phi}/F_{UU}$',
+              r'$F_{UL,\mathrm{lab}}^{\sin(2\phi)}/F_{UU}$',
+              r'$F_{LL,\mathrm{lab}}/F_{UU}$',
+              r'$F_{LL,\mathrm{lab}}^{\cos\phi}/F_{UU}$']
     fig, axes = plt.subplots(2,2,figsize=(9,7),layout='constrained')
     centers = (edges[:-1]+edges[1:])/2
     shift = (edges[1:]-edges[:-1])*.08
@@ -263,8 +265,8 @@ def plot(output, axis, edges, rows):
                     points.append((centers[i]+sign*shift[i],result['values'][index],result['errors'][index]))
             if points:
                 x,y,e = zip(*points)
-                ax.errorbar(x,y,yerr=e,fmt=marker,capsize=3,label=label)
-        ax.set(xlim=(.1,.6) if axis=='xB' else (0,1.2), ylim=(-1,1), ylabel=labels[j], xlabel=r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)")
+                ax.errorbar(x,y,yerr=e,fmt=marker,capsize=3,label='CLAS6 (as published)' if label=='CLAS6' else label)
+        ax.set(xlim=(.1,.6) if axis=='xB' else (0,1.2), ylim=(-1,1), ylabel=labels[j]+' (RGC)', xlabel=r'$x_B$' if axis=='xB' else r"$-t'$ (GeV$^2$)")
         if ax.get_legend_handles_labels()[0]:
             ax.legend()
     fig.suptitle(r"CLAS6 and RGC $\pi^-$, $2<W<2.6$ GeV, $1<Q^2<5$ GeV$^2$")

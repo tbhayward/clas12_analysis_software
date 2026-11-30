@@ -259,10 +259,10 @@ def fa22_differences(results, projections):
 
 SOLENOID_OBSERVABLES = {
     'LU_sin_phi': r'$F_{LU}^{\sin\phi}/F_{UU}$',
-    'UL_lab_sin_phi': r'$F_{UL,\rm lab}^{\sin\phi}/F_{UU}$',
-    'UL_lab_sin_2phi': r'$F_{UL,\rm lab}^{\sin 2\phi}/F_{UU}$',
-    'LL_lab': r'$F_{LL,\rm lab}/F_{UU}$',
-    'LL_lab_cos_phi': r'$F_{LL,\rm lab}^{\cos\phi}/F_{UU}$',
+    'UL_lab_sin_phi': r'$F_{UL,\mathrm{lab}}^{\sin\phi}/F_{UU}$',
+    'UL_lab_sin_2phi': r'$F_{UL,\mathrm{lab}}^{\sin(2\phi)}/F_{UU}$',
+    'LL_lab': r'$F_{LL,\mathrm{lab}}/F_{UU}$',
+    'LL_lab_cos_phi': r'$F_{LL,\mathrm{lab}}^{\cos\phi}/F_{UU}$',
 }
 
 
@@ -328,8 +328,20 @@ def main():
     parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--split-fa22', action='store_true',
                         help='Separate Fall 2022 solenoid settings and their charge exposures')
+    parser.add_argument('--replot-offsets', action='store_true', help='Redraw the saved offset comparison')
     parser.add_argument('--replot-fa22', action='store_true', help='Redraw the existing solenoid comparison')
     args = parser.parse_args()
+    if args.replot_offsets:
+        directory = args.output/'internal/single_spin_offsets'
+        stored = json.loads((directory/'single_spin_offsets.json').read_text())
+        fits = {(row['axis'], row['bin'], row['scope']): row for row in stored['fits']}
+        draw(directory, fits, stored['projections'], ('RGB', 'RGC'),
+             {'LU_sin_phi': SOLENOID_OBSERVABLES['LU_sin_phi']}, 'rgb_rgc_lu_offsets.png')
+        target_labels = {name: SOLENOID_OBSERVABLES[name] for name in
+                         ('UL_lab_sin_phi', 'UL_lab_sin_2phi')}
+        draw(directory, fits, stored['projections'], RGC, target_labels,
+             'rgc_ul_period_offsets.png', stored['rgc_target_period_compatibility'])
+        return
     if args.replot_fa22:
         directory = args.output/'internal/fa22_solenoid'
         stored = json.loads((directory/'fa22_solenoid.json').read_text())
@@ -386,8 +398,7 @@ def main():
         return
 
     lu = {'LU_sin_phi': r'$F_{LU}^{\sin\phi}/F_{UU}$'}
-    ul = {'UL_lab_sin_phi': r'$F_{UL,\rm lab}^{\sin\phi}/F_{UU}$',
-          'UL_lab_sin_2phi': r'$F_{UL,\rm lab}^{\sin 2\phi}/F_{UU}$'}
+    ul = {name: SOLENOID_OBSERVABLES[name] for name in ('UL_lab_sin_phi', 'UL_lab_sin_2phi')}
     checks = {axis: {variant: period_compatibility(results, axis, variant, rgc_periods, ul)
                      for variant in ('fixed', 'floated')} for axis in projections}
     gaps = {}
