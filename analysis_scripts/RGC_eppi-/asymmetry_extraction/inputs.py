@@ -21,28 +21,41 @@ LEGACY_ND3_POLARIZATION = {
     ), -0.299),
 }
 NMR_CORRECTED_ND3_RUNS = tuple(LEGACY_ND3_POLARIZATION)
-FA22_ND3 = 'RGC_fall2022_ND3'
-FA22_PT_POSITIVE = .275  # +0.23 / 0.8372, rounded as in the run metadata
-FA22_PT_NEGATIVE = -.299  # -0.25 / 0.8372
-
-
-def fa22_target_polarization(sign):
-    return FA22_PT_POSITIVE if sign > 0 else FA22_PT_NEGATIVE
+# Signed products in the pion analysis convention, mapped by numerical sign
+# from Table 1 of Noémie Pilleux's Release_pdvcs_June_9.pdf.
+ND3_ELASTIC_CALIBRATION = {
+    'RGC_summer2022_ND3': {1: (.18, .02), -1: (-.15, .02)},
+    'RGC_fall2022_ND3': {1: (.21, .02), -1: (-.22, .02)},
+    'RGC_spring2023_ND3': {1: (.19, .02), -1: (-.18, .03)},
+}
+_PREVIOUS_ND3_PT = {
+    'RGC_summer2022_ND3': {1: .239, -1: -.167},
+    'RGC_fall2022_ND3': {1: .275, -1: -.299},
+    'RGC_spring2023_ND3': {1: .324, -1: -.174},
+}
 
 
 def validate_target_polarization(name, runs, stored, expected):
-    """Accept either audited legacy value for previously selected ND3 data."""
+    """Validate selected ROOT metadata, including audited pre-update values."""
     matches = np.isclose(stored, expected, atol=5e-4, rtol=0)
-    if name.endswith('_ND3') and not np.all(matches):
-        for old in set(LEGACY_ND3_POLARIZATION.values()):
-            legacy_runs = [run for run, value in LEGACY_ND3_POLARIZATION.items() if value == old]
-            matches |= (np.isin(runs, legacy_runs)
-                        & np.isclose(np.abs(stored), abs(old), atol=5e-4, rtol=0)
-                        & np.isclose(expected, fa22_target_polarization(-old), atol=5e-4, rtol=0))
+    if name in ND3_ELASTIC_CALIBRATION and not np.all(matches):
+        for sign, (product, _) in ND3_ELASTIC_CALIBRATION[name].items():
+            beam = _ND3_PERIOD_BEAM[name]
+            updated = np.isclose(expected, product / beam, atol=5e-4, rtol=0)
+            matches |= updated & np.isclose(
+                stored, _PREVIOUS_ND3_PT[name][sign], atol=5e-4, rtol=0)
+            for old in set(LEGACY_ND3_POLARIZATION.values()):
+                if name == 'RGC_fall2022_ND3' and sign * old < 0:
+                    legacy_runs = [run for run, value in LEGACY_ND3_POLARIZATION.items()
+                                   if value == old]
+                    matches |= (updated & np.isin(runs, legacy_runs)
+                                & np.isclose(np.abs(stored), abs(old), atol=5e-4, rtol=0))
     if not np.all(matches):
         run = np.broadcast_to(runs, np.shape(matches))[~matches].flat[0]
         raise ValueError(f'{name}: target polarization mismatch for {run}')
 
+
+_ND3_PERIOD_BEAM = dict(zip(ND3_ELASTIC_CALIBRATION, (.8384, .8372, .8040)))
 
 def beam_pol(run):
     # Identical to the campaign beam_pol.h, including its 0.83 fallback.
@@ -86,9 +99,10 @@ def states_for(period,runs,rows,*,unpolarized=False):
                 and pt * LEGACY_ND3_POLARIZATION[run] >= 0):
             raise ValueError(f'{period} run {run}: use the NMR-corrected run metadata')
         if abs(pt)>1 or (unpolarized and pt!=0) or (period.startswith('RGC') and not unpolarized and pt==0):raise ValueError(f'{period} run {run}: invalid target polarization')
-        if period == FA22_ND3 and not np.isclose(pt, fa22_target_polarization(pt),
-                                                     atol=5e-4, rtol=0):
-            raise ValueError(f'{period} run {run}: use the sign-assigned Fa22 calibration')
+        if period in ND3_ELASTIC_CALIBRATION:
+            product, _ = ND3_ELASTIC_CALIBRATION[period][1 if pt > 0 else -1]
+            if not np.isclose(pt, product / beam_pol(run), atol=5e-7, rtol=0):
+                raise ValueError(f'{period} run {run}: use the updated elastic calibration')
         pb=beam_pol(run);records[run]=dict(q_plus=qp,q_minus=qm,pt=pt,pb=pb)
         for h,q in [(1,qp),(-1,qm)]:
             if q>0:states.append([q,h*pb,pt,h*pb*pt])

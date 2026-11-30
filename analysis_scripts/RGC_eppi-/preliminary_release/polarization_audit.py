@@ -15,7 +15,7 @@ import matplotlib.pyplot as plt
 
 BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BASE / 'asymmetry_extraction'))
-from inputs import PERIODS, read_rows, states_for
+from inputs import ND3_ELASTIC_CALIBRATION, PERIODS, read_rows, states_for
 
 
 def main():
@@ -30,9 +30,8 @@ def main():
     data = read_rows(csv_path)
     periods={'summer2022':'Su22','fall2022':'Fa22','spring2023':'Sp23'}
     beams={'Su22':(.8384,.0086,.0216),'Fa22':(.8372,.0045,.0291),'Sp23':(.804,.0061,.047)}
-    calibration={'Su22':{.239:(.20,.03),.167:(.14,.04)},
-                 'Fa22':{.275:(.23,.02),.299:(.25,.02)},
-                 'Sp23':{.324:(.26,.03),.174:(.14,.03)}}
+    calibration = {periods[sample.split('_')[1]]: values
+                   for sample, values in ND3_ELASTIC_CALIBRATION.items()}
     sample_labels=['RGB Sp19','RGB Fa19','RGB Sp20','RGC Su22','RGC Fa22','RGC Sp23']
     rosters={}
     appendix=[]
@@ -48,8 +47,8 @@ def main():
                 p = periods[sample.split('_')[1]]
                 rosters[run] = p
                 b = record['pb']
-                mag,prod_stat=calibration[p][abs(pt)]
-                e=math.copysign(mag,pt); es=prod_stat/b
+                e, prod_stat = calibration[p][1 if pt > 0 else -1]
+                es = prod_stat / b
                 assert abs(e-pt*b)<.0006
             appendix.append((label,run,qp,qm,e,pt,es))
         rows=[x for x in appendix if x[0]==label]
@@ -71,19 +70,19 @@ def main():
             assert p==d['period']
             m,err=float(d['DIS_PbPt']),float(d['DIS_error'])
             status = 'used'
-            groups[p,math.copysign(1,pt),abs(pt)].append((run,q,m,err))
+            groups[p,1 if pt > 0 else -1].append((run,q,m,err))
             if m*pt < 0:
                 opposite_sign.append((p,run,pt,m,err))
         coverage[run]=status
     summary=[]
-    for (p,sign,pt),rows in sorted(groups.items(),key=lambda a:(list(periods.values()).index(a[0][0]),-a[0][1],a[0][2])):
+    for (p, sign), rows in sorted(groups.items(), key=lambda a: (list(periods.values()).index(a[0][0]), -a[0][1])):
         b,bstat,bsys=beams[p]
-        mag,sigma=calibration[p][pt]
-        q=sum(q for _,q,_,_ in rows); e=sign*mag
+        e, sigma = calibration[p][sign]
+        q = sum(q for _, q, _, _ in rows)
         d=sum(q*m for _,q,m,_ in rows)/q
         dstat=math.sqrt(sum((q*err)**2 for _,q,m,err in rows))/q
         shift=d-e
-        prod=math.hypot(sigma,shift)/mag
+        prod=math.hypot(sigma,shift)/abs(e)
         pt_rel=math.hypot(prod,math.hypot(bstat,bsys)/b)
         summary.append(dict(period=p,elastic=e,elastic_stat=sigma,dis=d,dis_stat=dstat,
             difference=shift,product_scale=prod,target_scale=pt_rel,charge=q,
