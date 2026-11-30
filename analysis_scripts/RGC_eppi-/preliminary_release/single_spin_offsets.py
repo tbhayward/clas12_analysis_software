@@ -219,7 +219,7 @@ def split_fall2022(groups, audit, run_info):
         if not len(source_runs) or not keep.any():
             raise ValueError(f'No selected Fall 2022 events or exposure for {name}')
         selected = {k: v[keep] for k, v in events.items()}
-        states, records = states_for(name, source_runs, rows)
+        states, records = states_for(FA22, source_runs, rows)
         groups[name] = dict(events=selected, states=states)
         charges = {}
         for sign, label in ((1, 'positive'), (-1, 'negative')):

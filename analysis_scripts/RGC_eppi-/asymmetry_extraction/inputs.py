@@ -21,16 +21,24 @@ LEGACY_ND3_POLARIZATION = {
     ), -0.299),
 }
 NMR_CORRECTED_ND3_RUNS = tuple(LEGACY_ND3_POLARIZATION)
+FA22_ND3 = 'RGC_fall2022_ND3'
+FA22_PT_POSITIVE = .275  # +0.23 / 0.8372, rounded as in the run metadata
+FA22_PT_NEGATIVE = -.299  # -0.25 / 0.8372
+
+
+def fa22_target_polarization(sign):
+    return FA22_PT_POSITIVE if sign > 0 else FA22_PT_NEGATIVE
+
 
 def validate_target_polarization(name, runs, stored, expected):
-    """Accept the audited old values when reusing previously selected ND3 data."""
+    """Accept either audited legacy value for previously selected ND3 data."""
     matches = np.isclose(stored, expected, atol=5e-4, rtol=0)
     if name.endswith('_ND3') and not np.all(matches):
         for old in set(LEGACY_ND3_POLARIZATION.values()):
             legacy_runs = [run for run, value in LEGACY_ND3_POLARIZATION.items() if value == old]
             matches |= (np.isin(runs, legacy_runs)
-                        & np.isclose(stored, old, atol=5e-4, rtol=0)
-                        & np.isclose(expected, -old, atol=5e-4, rtol=0))
+                        & np.isclose(np.abs(stored), abs(old), atol=5e-4, rtol=0)
+                        & np.isclose(expected, fa22_target_polarization(-old), atol=5e-4, rtol=0))
     if not np.all(matches):
         run = np.broadcast_to(runs, np.shape(matches))[~matches].flat[0]
         raise ValueError(f'{name}: target polarization mismatch for {run}')
@@ -78,6 +86,9 @@ def states_for(period,runs,rows,*,unpolarized=False):
                 and pt * LEGACY_ND3_POLARIZATION[run] >= 0):
             raise ValueError(f'{period} run {run}: use the NMR-corrected run metadata')
         if abs(pt)>1 or (unpolarized and pt!=0) or (period.startswith('RGC') and not unpolarized and pt==0):raise ValueError(f'{period} run {run}: invalid target polarization')
+        if period == FA22_ND3 and not np.isclose(pt, fa22_target_polarization(pt),
+                                                     atol=5e-4, rtol=0):
+            raise ValueError(f'{period} run {run}: use the sign-assigned Fa22 calibration')
         pb=beam_pol(run);records[run]=dict(q_plus=qp,q_minus=qm,pt=pt,pb=pb)
         for h,q in [(1,qp),(-1,qm)]:
             if q>0:states.append([q,h*pb,pt,h*pb*pt])
