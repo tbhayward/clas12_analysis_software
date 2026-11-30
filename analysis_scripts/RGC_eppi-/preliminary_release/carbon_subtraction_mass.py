@@ -97,7 +97,7 @@ def accumulate_bsa(hist, a, good, fine, mass, momentum_pass, both_pass, records)
             hist[region, :, :, column] += counts.reshape(3, 40, len(GRID))
 
 
-def render_cut_flow(out, cuts, histograms=None):
+def render_cut_flow(out, cuts, histograms=None, *, presentation=False):
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
 
@@ -108,6 +108,8 @@ def render_cut_flow(out, cuts, histograms=None):
     )
     labels = ('Baseline selection', 'Add missing-momentum cut', 'Add pion polar-angle cut')
     for region, subset in (('pooled', slice(None)), ('lowest_tprime', slice(1, 2))):
+        if presentation and region != 'pooled':
+            continue
         path = out/f'missing_mass_cut_flow_{region}'
         if histograms is None:
             payload = json.loads(path.with_suffix('.json').read_text())
@@ -129,6 +131,8 @@ def render_cut_flow(out, cuts, histograms=None):
             ('C', 'RGC carbon', 'tab:orange', '^', 0),
             ('ND3', 'RGC ND₃', 'black', 'o', .007),
         ):
+            if presentation and target == 'C':
+                continue
             for ax, rows in zip(axes, payload['fits'][target]):
                 valid = [b for b, row in enumerate(rows) if row['status'] == 'valid']
                 ax.errorbar(centers[valid]+offset, [rows[b]['value'] for b in valid],
@@ -136,7 +140,7 @@ def render_cut_flow(out, cuts, histograms=None):
                             capsize=2, ms=4, label=label)
         for ax, title in zip(axes, labels):
             ax.set_title(title, loc='left')
-            ax.set(xlim=(.6, 2.0), ylim=(-.2, .2))
+            ax.set(xlim=(.6, 1.8 if presentation else 2.0), ylim=(-.2, .2))
             ax.axhline(0, color='.65', lw=1)
             for position, color, style, _ in markers:
                 ax.axvline(position, color=color, ls=style, lw=1)
@@ -150,17 +154,21 @@ def render_cut_flow(out, cuts, histograms=None):
                        for i, row in enumerate(g['bins']) if row['active']
                        and (region == 'pooled' or i % 6 == 0)]
             lo, hi = ([row[k] for row in windows] for k in ('mass_low', 'mass_high'))
-            guide.hlines(y, min(lo), max(hi), color=color, alpha=.25, lw=5)
+            if not presentation:
+                guide.hlines(y, min(lo), max(hi), color=color, alpha=.25, lw=5)
             guide.hlines(y, np.median(lo), np.median(hi), color=color, lw=5)
             guide.text(.61, y, label, va='center', fontsize=8)
-        guide.text(.98, .5, 'Nominal mass windows\nDark: median edges   Light: full span',
+        guide_label = ('Nominal mass windows (median edges)' if presentation else
+                       'Nominal mass windows\nDark: median edges   Light: full span')
+        guide.text(.98, .5, guide_label,
                    ha='right', va='center', transform=guide.transAxes, fontsize=8)
         guide.set(ylim=(-.5, 1.5), yticks=[], xlabel=r'$M_{X,d}^2$ (GeV$^2$)')
         guide.spines[['top','left','right']].set_visible(False)
         fig.supylabel(r'Effective $F_{LU}^{\sin\phi}/F_{UU}$')
         scope = 'All release bins' if region == 'pooled' else r'$0.05\leq -t^\prime<0.25$ GeV$^2$'
         fig.suptitle(scope + r' · Common $Q^2>1.5$ GeV$^2$ · Missing-mass cut released')
-        fig.savefig(path.with_suffix('.png'), dpi=250)
+        filename = path.name + ('_presentation' if presentation else '') + '.png'
+        fig.savefig(path.with_name(filename), dpi=250)
         plt.close(fig)
 
 
@@ -251,12 +259,15 @@ def main():
     p.add_argument('--run-info', type=Path, default=BASE/'imports/clas12_run_info_ND3_source.csv')
     p.add_argument('--loose', action='store_true', help='Also scan the loose files to assess normalization transfer')
     p.add_argument('--cut-flow', action='store_true', help='Fit the three BSA stages during the loose scan')
+    p.add_argument('--presentation', action='store_true', help='Replot only the pooled slide version')
     p.add_argument('--replot-cut-flow', type=Path, metavar='NOMINAL_CUTS')
     p.add_argument('--workers', type=int, default=3)
     args = p.parse_args()
+    if args.presentation and not args.replot_cut_flow:
+        p.error('--presentation requires --replot-cut-flow')
     if args.replot_cut_flow:
         cuts = json.loads(args.replot_cut_flow.read_text())['groups']
-        render_cut_flow(study_dir(args.output, 'carbon'), cuts)
+        render_cut_flow(study_dir(args.output, 'carbon'), cuts, presentation=args.presentation)
         return
     if args.source is None:
         p.error('--source is required for ROOT inputs')
