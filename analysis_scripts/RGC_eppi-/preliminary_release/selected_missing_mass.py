@@ -24,6 +24,10 @@ SPECTRA = (
     ('ep', r"e'p'", np.linspace(-1, 3, 101)),
     ('e_pim', r"e'\pi^-", np.linspace(-1, 5, 121)),
 )
+RESONANCE_REFERENCES = {
+    'ep': (0.77526, r'$m_{\rho^0}^2$'),
+    'e_pim': (1.232, r'$m_{\Delta^{++}}^2$'),
+}
 
 
 def collect(registry, periods):
@@ -73,6 +77,11 @@ def plot(out, sample, groups, counts, totals):
                 lo, hi = TP[columns[0]], TP[columns[-1] + 1]
                 ax.stairs(spectrum / n, edges, color=color, label=f'{lo:.2f}–{hi:.2f}')
             ax.set(title=rf'${XB[xi]:.2f}\leq x_B<{XB[xi+1]:.2f}$', xlim=(edges[0], edges[-1]))
+            if key in RESONANCE_REFERENCES:
+                mass, label = RESONANCE_REFERENCES[key]
+                ax.axvline(mass**2, color='.3', linestyle='--', linewidth=1, zorder=2)
+                ax.annotate(label, (mass**2, .97), xycoords=ax.get_xaxis_transform(),
+                            xytext=(4, 0), textcoords='offset points', va='top', color='.3')
             ax.grid(axis='y', alpha=.2)
         handles_by_label = {
             label: handle for ax in panels.flat
