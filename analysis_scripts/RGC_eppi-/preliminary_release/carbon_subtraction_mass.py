@@ -97,45 +97,72 @@ def accumulate_bsa(hist, a, good, fine, mass, momentum_pass, both_pass, records)
             hist[region, :, :, column] += counts.reshape(3, 40, len(GRID))
 
 
-def render_cut_flow(out, histograms):
+def render_cut_flow(out, cuts, histograms=None):
     import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
 
-    centers = (BSA_EDGES[:-1]+BSA_EDGES[1:])/2
-    labels = ('Baseline selection', 'Add missing-momentum cut',
-              'Add pion polar-angle cut')
+    markers = (
+        (MP**2, '.3', '-', r'$m_p^2$'),
+        ((MP+.1349768)**2, '#7954a1', '--', r'$(m_p+m_{\pi^0})^2$'),
+        ((.9395654133+.13957039)**2, '#39784b', ':', r'$(m_n+m_{\pi^+})^2$'),
+        ((1.232+.13957039)**2, '#af632f', '-.', r'$\Delta^{++}\pi^-$ reference'),
+    )
+    labels = ('Baseline selection', 'Add missing-momentum cut', 'Add pion polar-angle cut')
     for region, subset in (('pooled', slice(None)), ('lowest_tprime', slice(1, 2))):
-        fig, axes = plt.subplots(3, 1, figsize=(10, 8), sharex=True, sharey=True, layout='constrained')
-        fits = {}
+        path = out/f'missing_mass_cut_flow_{region}'
+        if histograms is None:
+            payload = json.loads(path.with_suffix('.json').read_text())
+        else:
+            fits = {}
+            for target, hist in histograms.items():
+                strata = hist[subset].sum(axis=0)
+                fits[target] = [[fit_histogram(h) for h in strata[i:].sum(axis=0)] for i in range(3)]
+            payload = dict(edges=BSA_EDGES.tolist(), stages=labels, fits=fits)
+            path.with_suffix('.json').write_text(json.dumps(payload, indent=2, allow_nan=False)+'\n')
+        edges = np.asarray(payload['edges'])
+        centers = (edges[:-1]+edges[1:])/2
+        fig, panels = plt.subplots(5, 1, figsize=(10, 9), sharex=True, layout='constrained',
+                                   gridspec_kw={'height_ratios': [1.05, 5, 5, 5, 1.3]})
+        header, axes, guide = panels[0], panels[1:4], panels[4]
+        header.set_axis_off()
         for target, label, color, marker, offset in (
             ('D2', 'RGB D₂', 'tab:blue', 's', -.007),
             ('C', 'RGC carbon', 'tab:orange', '^', 0),
             ('ND3', 'RGC ND₃', 'black', 'o', .007),
         ):
-            strata = histograms[target][subset].sum(axis=0)
-            fits[target] = []
-            for i, ax in enumerate(axes):
-                rows = [fit_histogram(h) for h in strata[i:].sum(axis=0)]
-                fits[target].append(rows)
+            for ax, rows in zip(axes, payload['fits'][target]):
                 valid = [b for b, row in enumerate(rows) if row['status'] == 'valid']
-                if valid:
-                    ax.errorbar(centers[valid]+offset, [rows[b]['value'] for b in valid],
-                                yerr=[rows[b]['stat'] for b in valid], color=color, fmt=marker,
-                                capsize=2, ms=4, label=label)
+                ax.errorbar(centers[valid]+offset, [rows[b]['value'] for b in valid],
+                            yerr=[rows[b]['stat'] for b in valid], color=color, fmt=marker,
+                            capsize=2, ms=4, label=label)
         for ax, title in zip(axes, labels):
             ax.set_title(title, loc='left')
-            ax.set(xlim=(.6, 2.6))
+            ax.set(xlim=(.6, 2.0), ylim=(-.4, .4))
             ax.axhline(0, color='.65', lw=1)
-            ax.axvline(MP**2, color='.5', ls=':', lw=1)
-        axes[0].legend(ncol=3, frameon=False)
-        axes[-1].set_xlabel(r'$M_{X,d}^2$ (GeV$^2$)')
-        fig.supylabel(r'Effective $F_{LU}^{sinphi}/F_{UU}$')
-        scope = 'All release bins' if region == 'pooled' else r'$0.05leq -t^prime<0.25$ GeV$^2$'
+            for position, color, style, _ in markers:
+                ax.axvline(position, color=color, ls=style, lw=1)
+        handles, names = axes[0].get_legend_handles_labels()
+        for _, color, style, label in markers:
+            handles.append(Line2D([], [], color=color, ls=style))
+            names.append(label)
+        header.legend(handles, names, ncol=4, frameon=False, loc='center', fontsize=9)
+        for y, prefix, label, color in ((1, 'RGB', 'RGB', 'tab:blue'), (0, 'RGC', 'RGC', '.25')):
+            windows = [row for name, g in cuts.items() if name.startswith(prefix)
+                       for i, row in enumerate(g['bins']) if row['active']
+                       and (region == 'pooled' or i % 6 == 0)]
+            lo, hi = ([row[k] for row in windows] for k in ('mass_low', 'mass_high'))
+            guide.hlines(y, min(lo), max(hi), color=color, alpha=.25, lw=5)
+            guide.hlines(y, np.median(lo), np.median(hi), color=color, lw=5)
+            guide.text(.61, y, label, va='center', fontsize=8)
+        guide.text(.98, .5, 'Nominal mass windows\nDark: median edges   Light: full span',
+                   ha='right', va='center', transform=guide.transAxes, fontsize=8)
+        guide.set(ylim=(-.5, 1.5), yticks=[], xlabel=r'$M_{X,d}^2$ (GeV$^2$)')
+        guide.spines[['top','left','right']].set_visible(False)
+        fig.supylabel(r'Effective $F_{LU}^{\sin\phi}/F_{UU}$')
+        scope = 'All release bins' if region == 'pooled' else r'$0.05\leq -t^\prime<0.25$ GeV$^2$'
         fig.suptitle(scope + r' · Common $Q^2>1.5$ GeV$^2$ · Missing-mass cut released')
-        path = out/f'missing_mass_cut_flow_{region}'
         fig.savefig(path.with_suffix('.png'), dpi=250)
         plt.close(fig)
-        path.with_suffix('.json').write_text(json.dumps(dict(
-            edges=BSA_EDGES.tolist(), stages=labels, fits=fits), indent=2, allow_nan=False)+'\n')
 
 
 def rates_and_error(n, c, qn, qc, scale, in_control):
@@ -149,7 +176,7 @@ def rates_and_error(n, c, qn, qc, scale, in_control):
     return nd3, carbon, np.sqrt(np.maximum(variance, 0))
 
 
-def render(out, stage, hist, exposures, scales, window):
+def render(out, stage, hist, exposures, scales, window, *, match_peak=False):
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
@@ -174,7 +201,15 @@ def render(out, stage, hist, exposures, scales, window):
             ax.stairs(a, EDGES, color='black', label='ND₃')
             ax.stairs(b, EDGES, color='tab:orange', label='Scaled carbon')
             sub.stairs(residual, EDGES, color='tab:blue', label='ND₃ − scaled carbon')
-            sub.stairs(rgb[col], EDGES, color='tab:red', linestyle='--', label='RGB D₂ / charge')
+            reference = rgb[col]
+            if match_peak:
+                peak = (CENTERS >= .84) & (CENTERS < 1.0)
+                if reference[peak].sum() > 0 and residual[peak].sum() > 0:
+                    factor = residual[peak].sum()/reference[peak].sum()
+                    sub.stairs(factor*reference, EDGES, color='tab:red', linestyle='--',
+                               label=f'RGB D₂ × {factor:.3g}')
+            else:
+                sub.stairs(reference, EDGES, color='tab:red', linestyle='--', label='RGB D₂ / charge')
             sub.fill_between(EDGES, np.r_[residual-error, (residual-error)[-1]],
                              np.r_[residual+error, (residual+error)[-1]],
                              color='tab:blue', alpha=.18, step='post')
@@ -202,20 +237,30 @@ def render(out, stage, hist, exposures, scales, window):
                                         pull=float((ha-hb)/he) if he > 0 else None))
     fig.suptitle(STAGES[stage] + '\nGray: normalization interval   Green: adjacent interval   Dotted: proton mass squared',
                  fontsize=11)
-    fig.savefig(out/f'carbon_subtracted_mass_{stage}.png', dpi=250)
+    suffix = '_peak_matched' if match_peak else ''
+    if match_peak:
+        fig.suptitle(STAGES[stage] + r' · RGB area matched in $0.84\leq M_{X,d}^2<1.00$ GeV$^2$')
+    fig.savefig(out/f'carbon_subtracted_mass_{stage}{suffix}.png', dpi=250)
     plt.close(fig)
     return diagnostics
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--source', type=Path, required=True)
+    p.add_argument('--source', type=Path)
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--run-info', type=Path, default=BASE/'imports/clas12_run_info_ND3_source.csv')
     p.add_argument('--loose', action='store_true', help='Also scan the loose files to assess normalization transfer')
     p.add_argument('--cut-flow', action='store_true', help='Fit the three BSA stages during the loose scan')
+    p.add_argument('--replot-cut-flow', type=Path, metavar='NOMINAL_CUTS')
     p.add_argument('--workers', type=int, default=3)
     args = p.parse_args()
+    if args.replot_cut_flow:
+        cuts = json.loads(args.replot_cut_flow.read_text())['groups']
+        render_cut_flow(study_dir(args.output, 'carbon'), cuts)
+        return
+    if args.source is None:
+        p.error('--source is required for ROOT inputs')
     if args.workers < 1:
         p.error('--workers must be positive')
     if args.cut_flow and not args.loose:
@@ -243,6 +288,7 @@ def main():
         if min(exposures[name]) <= 0 or not np.isclose(sum(exposures[name]), scales[partner][field]):
             raise ValueError(f'{name}: charge differs from the BSA normalization')
     render(out, 'selected', hist, exposures, scales, window)
+    render(out, 'selected', hist, exposures, scales, window, match_peak=True)
     if args.loose:
         jobs = [(name, loose_source(registry, name), registry['cut_file'], window, run_records[name], args.cut_flow)
                 for name in hist]
@@ -262,9 +308,11 @@ def main():
                     else:
                         fits[target] = bsa
         if args.cut_flow:
-            render_cut_flow(out, fits)
+            render_cut_flow(out, ChannelSelection(registry['cut_file']).groups, fits)
         holdout = render(out, 'loose', hist, exposures, scales, window)
         render(out, 'mass_released', hist, exposures, scales, window)
+        for stage in ('loose', 'mass_released'):
+            render(out, stage, hist, exposures, scales, window, match_peak=True)
         (out/'carbon_subtracted_mass_quality.json').write_text(json.dumps(
             dict(control_interval=window, adjacent_interval=HOLDOUT, adjacent_interval_rates=holdout),
             indent=2, allow_nan=False)+'\n')
