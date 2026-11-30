@@ -105,7 +105,6 @@ def render_cut_flow(out, cuts, histograms=None):
         (MP**2, '.3', '-', r'$m_p^2$'),
         ((MP+.1349768)**2, '#7954a1', '--', r'$(m_p+m_{\pi^0})^2$'),
         ((.9395654133+.13957039)**2, '#39784b', ':', r'$(m_n+m_{\pi^+})^2$'),
-        ((1.232+.13957039)**2, '#af632f', '-.', r'$\Delta^{++}\pi^-$ reference'),
     )
     labels = ('Baseline selection', 'Add missing-momentum cut', 'Add pion polar-angle cut')
     for region, subset in (('pooled', slice(None)), ('lowest_tprime', slice(1, 2))):
@@ -137,7 +136,7 @@ def render_cut_flow(out, cuts, histograms=None):
                             capsize=2, ms=4, label=label)
         for ax, title in zip(axes, labels):
             ax.set_title(title, loc='left')
-            ax.set(xlim=(.6, 2.0), ylim=(-.4, .4))
+            ax.set(xlim=(.6, 2.0), ylim=(-.2, .2))
             ax.axhline(0, color='.65', lw=1)
             for position, color, style, _ in markers:
                 ax.axvline(position, color=color, ls=style, lw=1)
