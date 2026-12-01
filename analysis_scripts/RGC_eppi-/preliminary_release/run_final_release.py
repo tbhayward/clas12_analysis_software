@@ -206,7 +206,7 @@ def plot_rgb_comparison(output, comparisons):
         ax.axhline(0, color='.65', lw=1)
         for method, label, marker, color, offset in (
             ('likelihood', 'Hayward', 'o', 'black', -.014),
-            ('chi2', 'Kerr', 's', 'tab:blue', .014),
+            ('chi2', 'Kerr', 's', '#c62828', .014),
         ):
             x, values, errors = [], [], []
             for comparison in comparisons[i*6:(i+1)*6]:
