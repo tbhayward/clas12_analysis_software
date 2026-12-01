@@ -1,6 +1,7 @@
 """Plot the saved fixed-UU fit variations without refitting events."""
 
 import argparse
+import csv
 import json
 from pathlib import Path
 
@@ -19,7 +20,27 @@ out = args.output
 data = json.loads(args.fits.read_text())
 provenance = json.loads(args.provenance.read_text())
 assert data['identity'] == provenance['identity']
-rows = data['rows']
+if 'rows' in data:
+    rows = data['rows']
+else:
+    variations = {}
+    for record in data['fits']:
+        key = (record['scope'], record['axis'], record['bin'], record['model'])
+        fit = record['fit']
+        if key in variations or fit['status'] != 'valid':
+            raise ValueError(f'Duplicate or invalid fixed-UU fit for {key}')
+        variations[key] = dict(zip(fit['names'], fit['values']))
+
+    rows = []
+    with args.provenance.with_name('measurements.csv').open(newline='') as stream:
+        for nominal in csv.DictReader(stream):
+            number = int(nominal['bin'])
+            key = (nominal['scope'], nominal['axis'], number)
+            values = {'zero': float(nominal['value'])}
+            for model in ('step1_2', 'step1_2_3'):
+                values[model] = variations[(*key, model)][nominal['observable']]
+            rows.append(dict(nominal, bin=number, stat=float(nominal['stat']),
+                             values=values, spread=max(values.values())-min(values.values())))
 labels = {
     'LU_sin_phi': r'$F_{LU}^{\sin\phi}/F_{UU}$',
     'UL_lab_sin_phi': r'$F_{UL,\mathrm{lab}}^{\sin\phi}/F_{UU}$',
@@ -78,7 +99,7 @@ plt.close(fig)
 
 fig,axes = plt.subplots(5,2,figsize=(9.4,11.6),sharex='col',sharey='row',layout='constrained')
 for col,axis in enumerate(('xB','minus_tprime')):
-    edges = np.array(data['projections'][axis][1])
+    edges = np.array(provenance['projections'][axis][1])
     for i,(name,label) in enumerate(labels.items()):
         selected = ordered('RGC',axis,name)
         assert [r['bin'] for r in selected] == list(range(1,5))

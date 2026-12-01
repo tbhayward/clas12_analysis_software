@@ -22,11 +22,21 @@ fi
 test "$work/channel_selection" -ef "$baseline/channel_selection"
 
 export MPLBACKEND=Agg OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
-python3 "$analysis/run_relaxed_analysis.py" --stage dilution --output-root "$work" --review-output "$review" --workers "$workers"
-python3 "$analysis/run_relaxed_analysis.py" --stage asymmetry --output-root "$work" --review-output "$review" --workers "$workers"
-python3 "$studies/run_final_release.py" --source "$work" --output "$release" --workers "$workers" --loose-input-root "$campaign/root" --exclusivity-work "$work/exclusivity_variations"
-python3 "$studies/channel_selection_summary.py" --release "$release"
-python3 "$studies/fixed_uu_systematic.py" --source "$work" --release "$release" --workers "$workers"
+case ${2:-full} in
+full)
+    python3 "$analysis/run_relaxed_analysis.py" --stage dilution --output-root "$work" --review-output "$review" --workers "$workers"
+    python3 "$analysis/run_relaxed_analysis.py" --stage asymmetry --output-root "$work" --review-output "$review" --workers "$workers"
+    python3 "$studies/run_final_release.py" --source "$work" --output "$release" --workers "$workers" --loose-input-root "$campaign/root" --exclusivity-work "$work/exclusivity_variations"
+    python3 "$studies/channel_selection_summary.py" --release "$release"
+    python3 "$studies/fixed_uu_systematic.py" --source "$work" --release "$release" --workers "$workers"
+    ;;
+--resume-fixed-uu-plots)
+    ;;
+*)
+    echo "Usage: bash $0 [workers] [--resume-fixed-uu-plots]" >&2
+    exit 2
+    ;;
+esac
 python3 "$studies/plot_fixed_uu_systematic.py" "$release/internal/fit_model/fixed_uu_systematic_fits.json" "$release/provenance.json" "$release/internal/fit_model"
 python3 "$studies/single_spin_offsets.py" --source "$work" --output "$release" --workers "$workers"
 python3 "$studies/single_spin_offsets.py" --source "$work" --output "$release" --workers "$workers" --split-fa22
