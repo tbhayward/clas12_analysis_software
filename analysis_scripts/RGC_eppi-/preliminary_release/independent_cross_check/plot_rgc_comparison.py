@@ -61,7 +61,7 @@ def main():
                         yerr=[float(r['stat']) for r in rows], fmt='o', color='black',
                         capsize=3, markersize=6, label='Hayward')
             ax.errorbar([r[3 if row == 0 else 6] for r in kerr], [r[value_index] for r in kerr],
-                        yerr=[r[value_index + 1] for r in kerr], fmt='s', color='#1f77b4',
+                        yerr=[r[value_index + 1] for r in kerr], fmt='s', color='#c62828',
                         capsize=3, markersize=6, label='Kerr')
             ax.axhline(0, color='.65', lw=.8)
             ax.grid(axis='y', alpha=.15)
@@ -73,7 +73,7 @@ def main():
             ax.set_ylim(*limits)
             ax.set_yticks(np.round(np.arange(limits[0], limits[1] + .01, .2), 1))
     handles, labels = axes.flat[0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc='outside upper center', ncol=2, frameon=False)
+    axes.flat[0].legend(handles, labels, loc='upper right', frameon=True)
     fig.savefig(args.output, dpi=240)
 
 
