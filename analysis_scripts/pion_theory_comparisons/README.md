@@ -1,3 +1,9 @@
+# Shared pion theory inputs
+
+This directory is the shared source for the π+, π− and π0 theory comparisons. The channel-specific decomposition tables live in `inputs/pip`, `inputs/pim` and `inputs/pi0`. The cumulative photon-axis predictions live in `inputs/photon_referenced`. Brandon’s supplied theoretical discussion is in `inputs/brandon_theory_overview.tex`. The π+ and π− analysis directories can use these common inputs without maintaining separate copies.
+
+The individual-product tables give numerator contributions divided by the full-model unseparated `F_UU` at each kinematic point. Their `other` column contains the remaining supplied contributions. The cumulative stage tables give complete ratios with a separate denominator for each stage.
+
 # Current predictions: cumulative BM models, 2026-11-25
 
 The main shared plots now use Brandon’s `chiral_split_asym_photon_pred.zip`:
