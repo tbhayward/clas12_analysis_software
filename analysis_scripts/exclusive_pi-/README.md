@@ -33,6 +33,71 @@ If a bin fails calibration, start with the group and bin number printed in the
 error, then inspect that group's plots and `fit_results.json`. All three fits
 must be usable before the selector writes a new nominal cut set.
 
+## Run dilution
+
+After channel selection succeeds, run from this directory:
+
+```bash
+python3 dilution_factor.py
+```
+
+The script reads `output/channel_selection/selected_inputs.json` and
+`imports/run_info.csv`. To use a different selection, pass
+`--selected-inputs /path/to/selected_inputs.json`. Use `--output` to direct
+the results to a different directory from `output/dilution_factor/`.
+
+Dilution uses the selected counts in the same 24 analysis bins. It applies
+no further event cuts. For each RGC period and target, it divides those
+counts by the sum of the two helicity charges over the original source runs.
+That includes runs with zero surviving candidates. An incomplete source
+scan or missing source-run charge stops the calculation.
+
+Spring 2023 has the measured CD₂ sample. For Summer and Fall 2022, the
+calculation multiplies the local CH₂ rate by the Spring 2023 CD₂/CH₂ rate
+ratio in the same bin. The direct Method 1 calculation gives a dilution
+for each period and uses the cell packing fraction as a cross-check.
+The joint fit allows different target rates in each period while fitting
+one common dilution per bin. Its statistical error is the spread of
+2,000 Poisson replica fits per bin.
+
+- `joint_period_method1.json` is the input for the asymmetry fit.
+- `method1.csv` and `method1.json` give the separate-period checks.
+- `figures/` contains the combined and separate-period dilution, packing
+  and CD₂/CH₂ plots. Plot coordinates are selected mean −t′ values.
+
+## Run asymmetry extraction
+
+After dilution succeeds, run from this directory:
+
+```bash
+python3 asymmetry_extraction.py
+```
+
+The script reads the selected ROOT registry, the joint dilution JSON and
+`imports/run_info.csv`. It checks that selection and dilution have the same
+cut-set ID. Each of the 24 bins has a combined RGB and RGC fit and a fit for
+each of the six periods. The combined fit shares the structure-function
+ratios across periods and keeps the charge normalization separate.
+
+The nominal fit fixes both unpolarized cosine ratios to zero. Use
+`python3 asymmetry_extraction.py --float-uu` to fit them as well. The two
+modes default to `output/asymmetry_extraction/` and
+`output/asymmetry_extraction_free_uu/`, respectively.
+
+The likelihood uses the pion azimuth and event-level depolarization ratios.
+RGB is unpolarized and its recorded total charge is split equally between
+the two helicities. RGC uses the measured helicity charges and updated
+elastic target polarization from the run metadata. The fit extracts
+diluted target-dependent coefficients and divides by the bin dilution.
+The output covariance includes the propagated statistical uncertainty
+of that shared dilution.
+
+- `ratios.csv` lists the valid fit values and statistical uncertainties.
+  The table identifies fixed coefficients separately.
+- `fits/` contains the results, covariance and fit status for each scope and bin.
+- `fit_summary.json` counts the valid, invalid, failed and empty fits.
+- `figures/` shows valid results at the selected mean −t′.
+
 ## ROOT conventions
 
 - `p1` is the proton (PDG 2212), `p2` is the pion minus (PDG -211) and
