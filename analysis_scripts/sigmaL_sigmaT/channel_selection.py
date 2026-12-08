@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Preliminary ep -> ep pi0 selection. Run before fit_asymmetries.py.
+"""Diagnostic ep -> ep pi0 selection. Mass-only candidates are NOT final MLE input.
 Dependencies: numpy scipy matplotlib uproot. All angles in radians, energies GeV.
 Caches are chunked, versioned by input stat and script hash; outputs are local.
 """
@@ -22,10 +22,10 @@ PERIODS = dict(rga_fa18_inb=10.604,rga_fa18_out=10.604,
                rga_sp18_inb=10.594,rga_sp18_out=10.594,rga_sp19_inb=10.2,
                rgk_sp24_out_8477=8.477,rgk_sp24_out_6395=6.395)
 BRANCHES = ['runnum','evnum','helicity','beam_pol','fiducial_status','detector1',
-            'Q2','W','x','y','phi2','t1','Mh_gammagamma','Mx2_2','DepA','DepB','DepV','DepW'] + [
+            'Q2','W','x','y','phi2','t1','Mh_gammagamma','Mx2_1','Mx2_2','DepA','DepB','DepV','DepW'] + [
             f'{p}_{v}' for p in ('e','p1','p2') for v in ('p','theta','phi')]
 FIELDS = ['runnum','evnum','helicity','beam_pol','Q2','W','x','y','phi2','t1','Mh_gammagamma',
-          'Mx2_2','t_meson','tmin_exact','minus_tprime','p_miss','mx2_full','epsilon','DepA','DepB','DepV','DepW','bin']
+          'Mx2_1','Mx2_2','t_meson','tmin_exact','minus_tprime','p_miss','mx2_full','epsilon','DepA','DepB','DepV','DepW','bin']
 DTYPE = np.dtype([(k,'i8' if k in ('runnum','evnum','helicity','bin') else 'f8') for k in FIELDS])
 
 def write_json(path, data):
@@ -161,55 +161,79 @@ def plot_fit(ax,fit,edges,y):
     if fit['kind']=='pi0': ax.set_xlim(.06,.30)
 
 def select_period(cache,meta,out,qedges,args):
+    """All four exclusivity observables use the same mass-selected sample."""
+    from matplotlib.colors import LogNorm
     out.mkdir(parents=True,exist_ok=True)
-    (out/'selection.json').unlink(missing_ok=True)
+    (out/'diagnostics.json').unlink(missing_ok=True)
     chunks=[np.load(cache/n,mmap_mode='r') for n in meta['chunks']]
     wide=any(np.any((c['Mh_gammagamma']<.1099)|(c['Mh_gammagamma']>.1601)) for c in chunks)
-    if args.mass_mode=='wide' and not wide: raise ValueError('Wide mass mode requested but no entries outside 0.11–0.16 GeV; reprocess input or use truncated mode')
+    if args.mass_mode=='wide' and not wide:
+        raise ValueError('Wide mass mode requested but no entries outside 0.11–0.16 GeV')
+    #endif
     truncated=args.mass_mode=='truncated' or (args.mass_mode=='auto' and not wide)
-    if truncated: print(f'{out.name}: truncated mass input; no sideband correction possible',flush=True)
-    records=[]; selections=[]
+    if truncated:
+        print(f'{out.name}: truncated mass input; Gaussian only; no sideband correction possible',flush=True)
+    #endif
+    specs=[('full_missing_mass','mx2_full',r'$M_X^2(ep\pi^0)$ (GeV$^2$)',(-.15,.15),0.),
+           ('missing_pion','Mx2_1',r'$M_X^2(ep)$ (GeV$^2$)',(-.5,.5),MPI**2),
+           ('missing_momentum','p_miss',r'$p_{\rm miss}$ (GeV)',(0.,.6),0.),
+           ('missing_proton','Mx2_2',r'$M_X^2(e\pi^0)$ (GeV$^2$)',(-.3,2.4),MP**2)]
+    pairs=[('full_missing_mass_vs_momentum','mx2_full','p_miss',specs[0][2],specs[2][2],specs[0][3],specs[2][3]),
+           ('missing_pion_vs_missing_proton','Mx2_1','Mx2_2',specs[1][2],specs[3][2],specs[1][3],specs[3][3]),
+           ('delta_t_vs_momentum','delta_t','p_miss',r'$t_\pi-t_p$ (GeV$^2$)',specs[2][2],(-1.,1.),specs[2][3])]
+    # Accumulate inclusive 2D histograms without retaining a second full event sample.
+    hist2=[np.zeros((120,120),dtype=np.int64) for _ in pairs]
+    records=[]
     for iq in range(len(qedges)-1):
-        figs=[plt.subplots(4,6,figsize=(18,11),sharex=False) for _ in range(3)]
+        figs=[plt.subplots(4,6,figsize=(18,11)) for _ in range(5)]
         for j in range(24):
-            bid=iq*24+j; a=np.concatenate([c[c['bin']==bid] for c in chunks]) if chunks else np.empty(0,DTYPE)
-            current=a; cuts=[]; massfit=None
-            for k,(kind,field,label) in enumerate([('pi0','Mh_gammagamma',r'$M_{\gamma\gamma}$ (GeV)'),('proton','Mx2_2',r'$M_X^2(e\pi^0)$ (GeV$^2$)'),('momentum','p_miss',r'$p_{\rm miss}$ (GeV)')]):
-                f,edges,y=fit_peak(current[field],kind,truncated and k==0,args.nsigma); cuts.append(f)
-                ax=figs[k][1].flat[j]; plot_fit(ax,f,edges,y); ax.set_xlabel(label,fontsize=9); ax.set_title(f'Bin {j+1}: {XB[j//6]:.2f}–{XB[j//6+1]:.2f}, {TP[j%6]:.2f}–{TP[j%6+1]:.2f}',fontsize=9)
-                if k==0: massfit=f
-                current=current[(current[field]>=f['cut'][0])&(current[field]<=f['cut'][1])] if f['usable'] else current[:0]
+            bid=iq*24+j
+            a=np.concatenate([c[c['bin']==bid] for c in chunks]) if chunks else np.empty(0,DTYPE)
+            f,edges,y=fit_peak(a['Mh_gammagamma'],'pi0',truncated,args.nsigma)
+            ax=figs[0][1].flat[j]
+            plot_fit(ax,f,edges,y)
+            ax.set_xlabel(r'$M_{\gamma\gamma}$ (GeV)',fontsize=9)
+            ax.set_title(f'Bin {j+1}: {XB[j//6]:.2f}–{XB[j//6+1]:.2f}, {TP[j%6]:.2f}–{TP[j%6+1]:.2f}',fontsize=9)
+            current=a[(a['Mh_gammagamma']>=f['cut'][0])&(a['Mh_gammagamma']<=f['cut'][1])] if f['usable'] else a[:0]
+            stats={}
+            for k,(name,field,label,limits,reference) in enumerate(specs,1):
+                ax=figs[k][1].flat[j]; v=current[field]
+                counts,edges=np.histogram(v,bins=120,range=limits)
+                ax.stairs(counts,edges,color='black',lw=1)
+                ax.axvline(reference,color='tab:red',ls='--',lw=1)
+                ax.set_xlim(*limits); ax.set_xlabel(label,fontsize=9)
+                ax.tick_params(labelsize=8,direction='in',top=True,right=True)
+                ax.set_title(f'Bin {j+1}: {XB[j//6]:.2f}–{XB[j//6+1]:.2f}, {TP[j%6]:.2f}–{TP[j%6+1]:.2f}',fontsize=9)
+                ax.text(.97,.95,f'N = {len(v):,}\nIn range = {counts.sum():,}',transform=ax.transAxes,ha='right',va='top',fontsize=8)
+                stats[name]=dict(entries=len(v),in_range=int(counts.sum()),quantiles=np.quantile(v,[.01,.05,.16,.5,.84,.95,.99]).tolist() if len(v) else None)
             #endfor
-            # Apply identical exclusivity cuts to a high-mass sideband, not independently tuned cuts.
-            side=a[:0]; frac=None
-            if all(f['usable'] for f in cuts) and not truncated:
-                side=a[(a['Mh_gammagamma']>=max(.18,massfit['cut'][1]))&(a['Mh_gammagamma']<.25)]
-                for f,field in zip(cuts[1:],['Mx2_2','p_miss']):
-                    side=side[(side[field]>=f['cut'][0])&(side[field]<=f['cut'][1])]
-                #endfor
-                # Refit mass AFTER exclusivity to estimate the actual selected contamination.
-                exclusive=a
-                for f,field in zip(cuts[1:],['Mx2_2','p_miss']):
-                    exclusive=exclusive[(exclusive[field]>=f['cut'][0])&(exclusive[field]<=f['cut'][1])]
-                #endfor
-                post,_,_=fit_peak(exclusive['Mh_gammagamma'],'pi0',False,args.nsigma)
-                if post['usable']:
-                    ns,mu,sig,nb,slope=post['parameters']; l,h=massfit['cut']; u,v=(l-.06)/.24,(h-.06)/.24
-                    s=ns*(ndtr((h-mu)/sig)-ndtr((l-mu)/sig)); b=nb*((v-u)+slope*(v*v-v-u*u+u)); frac=float(b/max(s+b,1e-12))
-                #endif
-            #endif
-            np.savez_compressed(out/f'bin_{bid+1:03d}.npz',signal=current,sideband=side)
-            records.append(dict(bin=bid+1,cuts=cuts,signal=len(current),sideband=len(side),background_fraction=frac))
+            for k,(_,xf,yf,_,_,xr,yr) in enumerate(pairs):
+                x=current['t_meson']-current['t1'] if xf=='delta_t' else current[xf]
+                h,_,_=np.histogram2d(x,current[yf],bins=120,range=[xr,yr]); hist2[k]+=h.astype(np.int64)
+            #endfor
+            # Diagnostic-only files deliberately cannot be read as final signal samples.
+            np.savez_compressed(out/f'candidate_bin_{bid+1:03d}.npz',candidates=current)
+            records.append(dict(bin=bid+1,initial=len(a),mass_selected=len(current),mass_fit=f,diagnostics=stats))
         #endfor
-        for (fig,axes),kind in zip(figs,['mass','missing_proton','missing_momentum']):
-            fig.suptitle(f'{out.name} | {kind} | Q² bin {iq+1}'); fig.tight_layout(rect=(0,0,1,.97)); fig.savefig(out/f'{kind}_q{iq+1}.pdf'); plt.close(fig)
+        for (fig,axes),kind in zip(figs,['mass']+[x[0] for x in specs]):
+            fig.suptitle(f'{out.name} | {kind} | Q² bin {iq+1} | '+('baseline' if kind=='mass' else f'mass ±{args.nsigma:g}σ only'))
+            fig.tight_layout(rect=(0,0,1,.97)); fig.savefig(out/f'{kind}_q{iq+1}.pdf'); plt.close(fig)
         #endfor
     #endfor
-    write_json(out/'selection.json',dict(period=out.name,energy=meta['signature']['energy'],qedges=qedges.tolist(),truncated=truncated,nsigma=args.nsigma,preselection='fiducial_status==3; Q2>1; W>2; 0<y<0.8; finite; analysis bins',bins=records,cache_signature=meta['signature']))
+    for h,(name,_,_,xl,yl,xr,yr) in zip(hist2,pairs):
+        fig,ax=plt.subplots(figsize=(8,6)); norm=LogNorm(vmin=1,vmax=max(2,int(h.max())))
+        im=ax.pcolormesh(np.linspace(*xr,121),np.linspace(*yr,121),np.ma.masked_less_equal(h.T,0),norm=norm,cmap='viridis',shading='flat')
+        fig.colorbar(im,ax=ax,label='Events'); ax.set_xlabel(xl); ax.set_ylabel(yl); ax.set_title(f'{out.name} | mass selection only | all kinematic bins'); ax.tick_params(direction='in',top=True,right=True)
+        fig.tight_layout(); fig.savefig(out/f'{name}.pdf'); plt.close(fig)
+    #endfor
+    write_json(out/'diagnostics.json',dict(period=out.name,energy=meta['signature']['energy'],qedges=qedges.tolist(),truncated=truncated,nsigma=args.nsigma,selection_stage='mass_only_not_for_mle',quantile_levels=[.01,.05,.16,.5,.84,.95,.99],bins=records,cache_signature=meta['signature']))
+    print(f"{out.name}: {sum(r['initial'] for r in records):,} baseline -> {sum(r['mass_selected'] for r in records):,} mass-selected candidates; no further cuts",flush=True)
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--input-dir',type=Path,default=Path('/volatile/clas12/thayward/pi0_sigmaL_sigmaT')); p.add_argument('--cache-dir',type=Path,default=Path('/volatile/clas12/thayward/cache/pi0_sigmaL_sigmaT')); p.add_argument('--output',type=Path,default=Path('output/channel_selection')); p.add_argument('--periods',nargs='+',choices=PERIODS,default=list(PERIODS)); p.add_argument('--q2-edges',nargs='+',type=float,default=[1,100]); p.add_argument('--mass-mode',choices=['auto','truncated','wide'],default='auto'); p.add_argument('--nsigma',type=float,default=3); p.add_argument('--max-entries',type=int); p.add_argument('--rebuild-cache',action='store_true'); args=p.parse_args(); q=np.array(args.q2_edges)
+    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--input-dir',type=Path,default=Path('/volatile/clas12/thayward/pi0_sigmaL_sigmaT')); p.add_argument('--cache-dir',type=Path,default=Path('/volatile/clas12/thayward/cache/pi0_sigmaL_sigmaT')); p.add_argument('--output',type=Path,default=Path('output/channel_diagnostics')); p.add_argument('--periods',nargs='+',choices=PERIODS,default=list(PERIODS)); p.add_argument('--q2-edges',nargs='+',type=float,default=[1,100]); p.add_argument('--mass-mode',choices=['auto','truncated','wide'],default='auto'); p.add_argument('--nsigma',type=float,default=2); p.add_argument('--max-entries',type=int); p.add_argument('--rebuild-cache',action='store_true'); args=p.parse_args(); q=np.array(args.q2_edges)
     if len(q)<2 or not np.all(np.diff(q)>0): p.error('Q2 edges must increase')
+    if not np.isfinite(args.nsigma) or args.nsigma<=0: p.error('nsigma must be positive')
+    if args.output.resolve()==Path('output/channel_selection').resolve(): p.error('Use a separate diagnostic output directory')
     for period in args.periods:
         cache=args.cache_dir/period; meta=cache_period(args.input_dir/source_name(period),cache,PERIODS[period],q,args); select_period(cache,meta,args.output/period,q,args)
     #endfor
