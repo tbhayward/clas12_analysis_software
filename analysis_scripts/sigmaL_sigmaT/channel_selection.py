@@ -3,6 +3,16 @@
 Dependencies: numpy scipy matplotlib uproot. All angles in radians, energies GeV.
 Caches are chunked, versioned by input stat and script hash; outputs are local.
 """
+import os
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from multiprocessing import get_context
+
+# One numerical-library thread per worker prevents nested oversubscription.
+for variable in ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS',
+                 'BLIS_NUM_THREADS', 'NUMEXPR_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS'):
+    os.environ[variable] = '1'
+#endfor
+
 import argparse
 import hashlib
 import json
@@ -256,15 +266,35 @@ def select_period(cache,meta,out,qedges,args):
     print(f"{out.name}: {sum(r['signal'] for r in selected_records):,} final selected events",flush=True)
     print(f"{out.name}: {sum(r['initial'] for r in records):,} baseline -> {sum(r['mass_selected'] for r in records):,} mass-selected candidates",flush=True)
 
+def process_period(period, q, args):
+    cache = args.cache_dir / period
+    meta = cache_period(args.input_dir / source_name(period), cache, PERIODS[period], q, args)
+    select_period(cache, meta, args.output / period, q, args)
+
+
 def main():
-    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--input-dir',type=Path,default=Path('/volatile/clas12/thayward/pi0_sigmaL_sigmaT')); p.add_argument('--cache-dir',type=Path,default=Path('/volatile/clas12/thayward/cache/pi0_sigmaL_sigmaT')); p.add_argument('--output',type=Path,default=Path('output/channel_diagnostics')); p.add_argument('--periods',nargs='+',choices=PERIODS,default=list(PERIODS)); p.add_argument('--q2-edges',nargs='+',type=float,default=[1,100]); p.add_argument('--mass-mode',choices=['auto','truncated','wide'],default='auto'); p.add_argument('--nsigma',type=float,default=2); p.add_argument('--max-entries',type=int); p.add_argument('--rebuild-cache',action='store_true'); p.add_argument('--mx2-max',type=float,default=.03); p.add_argument('--pmiss-max',type=float,default=.25); p.add_argument('--selection-output',type=Path,default=Path('output/channel_selection')); args=p.parse_args(); q=np.array(args.q2_edges)
+    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--input-dir',type=Path,default=Path('/volatile/clas12/thayward/pi0_sigmaL_sigmaT')); p.add_argument('--cache-dir',type=Path,default=Path('/volatile/clas12/thayward/cache/pi0_sigmaL_sigmaT')); p.add_argument('--output',type=Path,default=Path('output/channel_diagnostics')); p.add_argument('--periods',nargs='+',choices=PERIODS,default=list(PERIODS)); p.add_argument('--q2-edges',nargs='+',type=float,default=[1,100]); p.add_argument('--mass-mode',choices=['auto','truncated','wide'],default='auto'); p.add_argument('--nsigma',type=float,default=2); p.add_argument('--max-entries',type=int); p.add_argument('--rebuild-cache',action='store_true'); p.add_argument('--mx2-max',type=float,default=.03); p.add_argument('--pmiss-max',type=float,default=.25); p.add_argument('--selection-output',type=Path,default=Path('output/channel_selection')); p.add_argument('--workers',type=int,default=10); args=p.parse_args(); q=np.array(args.q2_edges)
     if not all(np.isfinite(v) and v>0 for v in (args.mx2_max,args.pmiss_max)): p.error('Exclusivity thresholds must be positive and finite')
     if args.output.resolve()==args.selection_output.resolve(): p.error('Diagnostic and selection outputs must differ')
     if len(q)<2 or not np.all(np.diff(q)>0): p.error('Q2 edges must increase')
     if not np.isfinite(args.nsigma) or args.nsigma<=0: p.error('nsigma must be positive')
     if args.output.resolve()==Path('output/channel_selection').resolve(): p.error('Use a separate diagnostic output directory')
-    for period in args.periods:
-        cache=args.cache_dir/period; meta=cache_period(args.input_dir/source_name(period),cache,PERIODS[period],q,args); select_period(cache,meta,args.output/period,q,args)
-    #endfor
+    if not 1 <= args.workers <= 10: p.error('workers must be between 1 and 10')
+    periods = list(dict.fromkeys(args.periods))
+    workers = min(args.workers, len(periods))
+    print(f'Processing {len(periods)} periods with {workers} workers', flush=True)
+    if workers == 1:
+        for period in periods:
+            process_period(period, q, args)
+        #endfor
+    else:
+        with ProcessPoolExecutor(max_workers=workers, mp_context=get_context('spawn')) as pool:
+            futures = {pool.submit(process_period, period, q, args): period for period in periods}
+            for future in as_completed(futures):
+                future.result()
+                print(f'{futures[future]}: complete', flush=True)
+            #endfor
+        #endwith
+    #endif
 
 if __name__=='__main__': main()
