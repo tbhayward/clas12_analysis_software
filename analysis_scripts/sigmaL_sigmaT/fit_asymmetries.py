@@ -4,6 +4,16 @@ Parameter order: FUUcosphi/FUU, FUUcos2phi/FUU, FLUsinphi/FUU.
 Equal helicity luminosities; no target polarization or dilution. Optional joint
 sideband fit uses a fixed helicity-summed contamination fraction per bin.
 """
+import os
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from multiprocessing import get_context
+
+# One numerical-library thread per worker prevents nested oversubscription.
+for variable in ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS',
+                 'BLIS_NUM_THREADS', 'NUMEXPR_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS'):
+    os.environ[variable] = '1'
+#endfor
+
 import argparse
 import csv
 import json
@@ -91,35 +101,33 @@ def fit(data,sideband,correct):
     status='ok' if cov is not None and not boundary else ('boundary: profile required' if boundary else 'unidentified: profile required')
     return dict(status=status,parameters=p.tolist(),covariance=cov.tolist() if cov is not None else None,errors=np.sqrt(np.diag(cov)).tolist() if cov is not None else None,fisher_eigenvalues=eig.tolist(),fisher_condition=cond,rank=rank,nll=float(opt.fun*total+total*np.log(2)),start_nll=[float(o.fun*total) for o in good],boundary=boundary,n_signal=len(hsig),n_plus=int(np.sum(hsig==1)),n_minus=int(np.sum(hsig==-1)),n_sideband=sum(len(h) for z,h,f in sideband))
 
-def load_group(periods,root,overrides,correction,out):
-    manifests={p:json.loads((root/p/'selection.json').read_text()) for p in periods}
-    qedges=manifests[periods[0]]['qedges']
-    if any(m['qedges']!=qedges for m in manifests.values()): raise ValueError('Inconsistent Q2 binning')
-    rows=[]; out.mkdir(parents=True,exist_ok=True)
-    for bid in range(1,24*(len(qedges)-1)+1):
-        data=[]; side=[]; arrays=[]; fractions={}; counts={}; missing=False
-        for period,m in manifests.items():
-            info=m['bins'][bid-1]; f=info['background_fraction']
-            with np.load(root/period/f'bin_{bid:03d}.npz') as file:
-                a,z,h=design(file['signal'],period,overrides); s,zs,hs=design(file['sideband'],period,overrides)
-            #endwith
-            counts[period]=dict(signal=len(a),sideband=len(s),plus=int(np.sum(h==1)),minus=int(np.sum(h==-1)),polarization_source=('override' if period in overrides else ('provisional 0.83' if period.startswith('rgk') else 'ROOT beam_pol')),mean_epsilon=float(np.mean(a['epsilon'])) if len(a) else None,mean_Q2=float(np.mean(a['Q2'])) if len(a) else None)
-            if not len(a): continue
-            if len(np.unique(h))<2:
-                print(f'{period} bin {bid}: skipped (missing helicity state)',flush=True); continue
-            #endif
-            fractions[period]=f; arrays.append(a)
-            if correction and (f is None or len(s)<100 or len(np.unique(hs))<2): missing=True
-            data.append((z,h,f if correction and f is not None else 0.))
-            if correction and len(s): side.append((zs,hs,1.))
-        #endfor
-        res=dict(status='sideband unavailable') if missing else fit(data,side,correction)
-        res.update(bin=bid,periods=counts,background_fractions=fractions,background_corrected=correction)
-        if arrays:
-            a=np.concatenate(arrays); res['means']={k:float(np.mean(a[k])) for k in ('x','Q2','minus_tprime','epsilon','W','y')}; res['epsilon_std']=float(np.std(a['epsilon']))
+def fit_bin(periods, root, overrides, correction, bid, manifests):
+    data=[]; side=[]; arrays=[]; fractions={}; counts={}; missing=False
+    for period,m in manifests.items():
+        info=m['bins'][bid-1]; f=info['background_fraction']
+        with np.load(root/period/f'bin_{bid:03d}.npz') as file:
+            a,z,h=design(file['signal'],period,overrides); s,zs,hs=design(file['sideband'],period,overrides)
+        #endwith
+        counts[period]=dict(signal=len(a),sideband=len(s),plus=int(np.sum(h==1)),minus=int(np.sum(h==-1)),polarization_source=('override' if period in overrides else ('provisional 0.83' if period.startswith('rgk') else 'ROOT beam_pol')),mean_epsilon=float(np.mean(a['epsilon'])) if len(a) else None,mean_Q2=float(np.mean(a['Q2'])) if len(a) else None)
+        if not len(a): continue
+        if len(np.unique(h))<2:
+            print(f'{period} bin {bid}: skipped (missing helicity state)',flush=True); continue
         #endif
-        rows.append(res); print(out.name,bid,res['status'],flush=True)
+        fractions[period]=f; arrays.append(a)
+        if correction and (f is None or len(s)<100 or len(np.unique(hs))<2): missing=True
+        data.append((z,h,f if correction and f is not None else 0.))
+        if correction and len(s): side.append((zs,hs,1.))
     #endfor
+    res=dict(status='sideband unavailable') if missing else fit(data,side,correction)
+    res.update(bin=bid,periods=counts,background_fractions=fractions,background_corrected=correction)
+    if arrays:
+        a=np.concatenate(arrays); res['means']={k:float(np.mean(a[k])) for k in ('x','Q2','minus_tprime','epsilon','W','y')}; res['epsilon_std']=float(np.std(a['epsilon']))
+    #endif
+    return res
+
+
+def write_group(periods, qedges, rows, overrides, correction, out):
+    out.mkdir(parents=True, exist_ok=True)
     write_json(out/'fits.json',dict(parameter_order=NAMES+([n+'_background' for n in NAMES] if correction else []),qedges=qedges,periods=periods,polarization_overrides=overrides,covariance_method='expected conditional Fisher; local approximation only',rows=rows))
     with (out/'fits.csv').open('w') as f:
         fields=['bin','status','n_signal','n_plus','n_minus','x','Q2','minus_tprime','epsilon','epsilon_std']+NAMES+[n+'_err' for n in NAMES]+[f'cov_{i}{j}' for i in range(3) for j in range(3)]
@@ -149,18 +157,55 @@ def load_group(periods,root,overrides,correction,out):
     #endfor
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--selection',type=Path,default=Path('output/channel_selection')); p.add_argument('--output',type=Path,default=Path('output/asymmetries')); p.add_argument('--periods',nargs='+',choices=PERIODS,default=list(PERIODS)); p.add_argument('--combine-energy',action='store_true'); p.add_argument('--sideband',action='store_true'); p.add_argument('--polarization',action='append',default=[],metavar='PERIOD=VALUE'); args=p.parse_args(); overrides={}
+    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--selection',type=Path,default=Path('output/channel_selection')); p.add_argument('--output',type=Path,default=Path('output/asymmetries')); p.add_argument('--periods',nargs='+',choices=PERIODS,default=list(PERIODS)); p.add_argument('--combine-energy',action='store_true'); p.add_argument('--sideband',action='store_true'); p.add_argument('--polarization',action='append',default=[],metavar='PERIOD=VALUE'); p.add_argument('--workers',type=int,default=10); args=p.parse_args(); overrides={}
     for item in args.polarization:
         key,value=item.split('=',1); value=float(value)
         if key not in PERIODS or not 0<value<=1: p.error('invalid polarization override')
         overrides[key]=value
     #endfor
     groups={}
-    for period in args.periods:
+    for period in dict.fromkeys(args.periods):
         energy=PERIODS[period]; key=('10p6' if energy>10.5 else str(energy).replace('.','p')) if args.combine_energy else period
         groups.setdefault(key,[]).append(period)
     #endfor
-    for key,periods in groups.items(): load_group(periods,args.selection,overrides,args.sideband,args.output/('sideband' if args.sideband else 'raw')/key)
+    if not 1 <= args.workers <= 10: p.error('workers must be between 1 and 10')
+    configurations = {}
+    jobs = []
+    for key, periods in groups.items():
+        manifests = {p: json.loads((args.selection/p/'selection.json').read_text()) for p in periods}
+        qedges = manifests[periods[0]]['qedges']
+        if any(m['qedges'] != qedges for m in manifests.values()):
+            raise ValueError('Inconsistent Q2 binning')
+        #endif
+        configurations[key] = (periods, qedges, {})
+        for bid in range(1, 24*(len(qedges)-1)+1):
+            # Only send the relevant bin metadata; each worker reads its own NPZ files.
+            bin_meta = {p: {'bins': {bid-1: m['bins'][bid-1]}} for p,m in manifests.items()}
+            jobs.append((key, bid, (periods, args.selection, overrides, args.sideband, bid, bin_meta)))
+        #endfor
+    #endfor
+    workers = min(args.workers, len(jobs))
+    print(f'Fitting {len(jobs)} energy/period-bin combinations with {workers} workers', flush=True)
+    def record(key, bid, result):
+        configurations[key][2][bid] = result
+        print(key, bid, result['status'], flush=True)
+    if workers == 1:
+        for key, bid, params in jobs:
+            record(key, bid, fit_bin(*params))
+        #endfor
+    else:
+        with ProcessPoolExecutor(max_workers=workers, mp_context=get_context('spawn')) as pool:
+            futures = {pool.submit(fit_bin, *params): (key, bid) for key,bid,params in jobs}
+            for future in as_completed(futures):
+                key, bid = futures[future]
+                record(key, bid, future.result())
+            #endfor
+        #endwith
+    #endif
+    for key, (periods, qedges, results) in configurations.items():
+        rows = [results[bid] for bid in sorted(results)]
+        write_group(periods, qedges, rows, overrides, args.sideband,
+                    args.output/('sideband' if args.sideband else 'raw')/key)
     #endfor
 
 if __name__=='__main__': main()
