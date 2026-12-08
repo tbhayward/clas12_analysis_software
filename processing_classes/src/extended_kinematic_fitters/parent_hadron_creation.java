@@ -41,9 +41,8 @@ public class parent_hadron_creation {
 //            return part;
 //        }
 
-        System.out.println(lv_pi0_candidate.mass());
         // candidate is in the mass range for pi0
-        if (0.6 < lv_pi0_candidate.mass() && lv_pi0_candidate.mass() < 0.30) {
+        if (0.06 < lv_pi0_candidate.mass() && lv_pi0_candidate.mass() < 0.30) {
             Particle part = new Particle(111, lv_pi0_candidate.px(), lv_pi0_candidate.py(), 
                 lv_pi0_candidate.pz(), 0, 0, 0);
             return part;
