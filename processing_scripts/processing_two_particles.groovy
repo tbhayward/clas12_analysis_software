@@ -166,9 +166,8 @@ public static void main(String[] args) {
             // boolean process_event = filter.isValid(research_Event);
             boolean process_event = filter.isValid(research_Event) && 
                 (runnum == 11 ||  // MC
-                userProvidedOverride == 1 
-                // || // skip QADB
-                // qa.pass(runnum, evnum)
+                userProvidedOverride == 1 || // skip QADB
+                qa.pass(runnum, evnum)
                 );
             if (runnum == 5247) process_event = false; // sector 4 loss, should be removed by qa but maybe early events need it too?
             if (runnum == 5345) process_event = false; // beam lowered to 20 nA for part of the run
@@ -281,7 +280,6 @@ public static void main(String[] args) {
             double Egamma = 0.0, isrTheta = 0.0, isrPhi = 0.0
 
             if (process_event) {
-                println("HELLO WORLD");
                 int num_p1 = research_Event.countByPid(p1_Str.toInteger())
 
                 for (int current_p1 = 0; current_p1 < num_p1; current_p1++) {
