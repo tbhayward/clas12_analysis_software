@@ -161,7 +161,7 @@ def plot_fit(ax,fit,edges,y):
     if fit['kind']=='pi0': ax.set_xlim(.06,.30)
 
 def select_period(cache,meta,out,qedges,args):
-    """All four exclusivity observables use the same mass-selected sample."""
+    """Preliminary fixed cuts; overlay final selection on independent mass-only diagnostics."""
     from matplotlib.colors import LogNorm
     out.mkdir(parents=True,exist_ok=True)
     (out/'diagnostics.json').unlink(missing_ok=True)
@@ -184,6 +184,10 @@ def select_period(cache,meta,out,qedges,args):
     # Accumulate inclusive 2D histograms without retaining a second full event sample.
     hist2=[np.zeros((120,120),dtype=np.int64) for _ in pairs]
     records=[]
+    final=out.parent.parent/"channel_selection"/out.name if args.selection_output is None else args.selection_output/out.name
+    final.mkdir(parents=True,exist_ok=True)
+    (final/"selection.json").unlink(missing_ok=True)
+    selected_records=[]
     for iq in range(len(qedges)-1):
         figs=[plt.subplots(4,6,figsize=(18,11)) for _ in range(5)]
         for j in range(24):
@@ -195,11 +199,32 @@ def select_period(cache,meta,out,qedges,args):
             ax.set_xlabel(r'$M_{\gamma\gamma}$ (GeV)',fontsize=9)
             ax.set_title(f'Bin {j+1}: {XB[j//6]:.2f}–{XB[j//6+1]:.2f}, {TP[j%6]:.2f}–{TP[j%6+1]:.2f}',fontsize=9)
             current=a[(a['Mh_gammagamma']>=f['cut'][0])&(a['Mh_gammagamma']<=f['cut'][1])] if f['usable'] else a[:0]
+            def exclusive_mask(events):
+                return (np.abs(events['mx2_full']) < args.mx2_max) & (events['p_miss'] < args.pmiss_max)
+            signal=current[exclusive_mask(current)]
+            side=a[:0]
+            frac=None
+            if f['usable'] and not truncated:
+                side=a[(a['Mh_gammagamma']>=max(.18,f['cut'][1])) & (a['Mh_gammagamma']<.25)]
+                side=side[exclusive_mask(side)]
+                post,_,_=fit_peak(a[exclusive_mask(a)]['Mh_gammagamma'],'pi0',False,args.nsigma)
+                if post['usable']:
+                    ns,mu,sig,nb,slope=post['parameters']; l,h=f['cut']; u,v=(l-.06)/.24,(h-.06)/.24
+                    ss=ns*(ndtr((h-mu)/sig)-ndtr((l-mu)/sig)); bb=nb*((v-u)+slope*(v*v-v-u*u+u))
+                    frac=float(bb/max(ss+bb,1e-12))
+                #endif
+            #endif
+            np.savez_compressed(final/f'bin_{bid+1:03d}.npz',signal=signal,sideband=side)
+            selected_records.append(dict(bin=bid+1,cuts=[f],signal=len(signal),sideband=len(side),background_fraction=frac,mass_selected=len(current),after_full_mass=int(np.sum(np.abs(current['mx2_full'])<args.mx2_max))))
             stats={}
             for k,(name,field,label,limits,reference) in enumerate(specs,1):
                 ax=figs[k][1].flat[j]; v=current[field]
                 counts,edges=np.histogram(v,bins=120,range=limits)
                 ax.stairs(counts,edges,color='black',lw=1)
+                ax.stairs(np.histogram(signal[field],bins=edges)[0],edges,color='tab:blue',lw=1.2)
+                for boundary in ({'mx2_full':[-args.mx2_max,args.mx2_max],'p_miss':[args.pmiss_max]}.get(field,[])):
+                    ax.axvline(boundary,color='tab:green',ls='--',lw=1)
+                #endfor
                 ax.axvline(reference,color='tab:red',ls='--',lw=1)
                 ax.set_xlim(*limits); ax.set_xlabel(label,fontsize=9)
                 ax.tick_params(labelsize=8,direction='in',top=True,right=True)
@@ -213,10 +238,10 @@ def select_period(cache,meta,out,qedges,args):
             #endfor
             # Diagnostic-only files deliberately cannot be read as final signal samples.
             np.savez_compressed(out/f'candidate_bin_{bid+1:03d}.npz',candidates=current)
-            records.append(dict(bin=bid+1,initial=len(a),mass_selected=len(current),mass_fit=f,diagnostics=stats))
+            records.append(dict(bin=bid+1,initial=len(a),mass_selected=len(current),selected=len(signal),mass_fit=f,diagnostics=stats))
         #endfor
         for (fig,axes),kind in zip(figs,['mass']+[x[0] for x in specs]):
-            fig.suptitle(f'{out.name} | {kind} | Q² bin {iq+1} | '+('baseline' if kind=='mass' else f'mass ±{args.nsigma:g}σ only'))
+            fig.suptitle(f'{out.name} | {kind} | Q² bin {iq+1} | '+('baseline' if kind=='mass' else f'black: mass only; blue: final selection'))
             fig.tight_layout(rect=(0,0,1,.97)); fig.savefig(out/f'{kind}_q{iq+1}.pdf'); plt.close(fig)
         #endfor
     #endfor
@@ -227,10 +252,14 @@ def select_period(cache,meta,out,qedges,args):
         fig.tight_layout(); fig.savefig(out/f'{name}.pdf'); plt.close(fig)
     #endfor
     write_json(out/'diagnostics.json',dict(period=out.name,energy=meta['signature']['energy'],qedges=qedges.tolist(),truncated=truncated,nsigma=args.nsigma,selection_stage='mass_only_not_for_mle',quantile_levels=[.01,.05,.16,.5,.84,.95,.99],bins=records,cache_signature=meta['signature']))
-    print(f"{out.name}: {sum(r['initial'] for r in records):,} baseline -> {sum(r['mass_selected'] for r in records):,} mass-selected candidates; no further cuts",flush=True)
+    write_json(final/'selection.json',dict(period=out.name,energy=meta['signature']['energy'],qedges=qedges.tolist(),truncated=truncated,nsigma=args.nsigma,selection_stage='preliminary_fixed_cuts',mx2_max=args.mx2_max,pmiss_max=args.pmiss_max,bins=selected_records,cache_signature=meta['signature']))
+    print(f"{out.name}: {sum(r['signal'] for r in selected_records):,} final selected events",flush=True)
+    print(f"{out.name}: {sum(r['initial'] for r in records):,} baseline -> {sum(r['mass_selected'] for r in records):,} mass-selected candidates",flush=True)
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--input-dir',type=Path,default=Path('/volatile/clas12/thayward/pi0_sigmaL_sigmaT')); p.add_argument('--cache-dir',type=Path,default=Path('/volatile/clas12/thayward/cache/pi0_sigmaL_sigmaT')); p.add_argument('--output',type=Path,default=Path('output/channel_diagnostics')); p.add_argument('--periods',nargs='+',choices=PERIODS,default=list(PERIODS)); p.add_argument('--q2-edges',nargs='+',type=float,default=[1,100]); p.add_argument('--mass-mode',choices=['auto','truncated','wide'],default='auto'); p.add_argument('--nsigma',type=float,default=2); p.add_argument('--max-entries',type=int); p.add_argument('--rebuild-cache',action='store_true'); args=p.parse_args(); q=np.array(args.q2_edges)
+    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--input-dir',type=Path,default=Path('/volatile/clas12/thayward/pi0_sigmaL_sigmaT')); p.add_argument('--cache-dir',type=Path,default=Path('/volatile/clas12/thayward/cache/pi0_sigmaL_sigmaT')); p.add_argument('--output',type=Path,default=Path('output/channel_diagnostics')); p.add_argument('--periods',nargs='+',choices=PERIODS,default=list(PERIODS)); p.add_argument('--q2-edges',nargs='+',type=float,default=[1,100]); p.add_argument('--mass-mode',choices=['auto','truncated','wide'],default='auto'); p.add_argument('--nsigma',type=float,default=2); p.add_argument('--max-entries',type=int); p.add_argument('--rebuild-cache',action='store_true'); p.add_argument('--mx2-max',type=float,default=.03); p.add_argument('--pmiss-max',type=float,default=.25); p.add_argument('--selection-output',type=Path,default=Path('output/channel_selection')); args=p.parse_args(); q=np.array(args.q2_edges)
+    if not all(np.isfinite(v) and v>0 for v in (args.mx2_max,args.pmiss_max)): p.error('Exclusivity thresholds must be positive and finite')
+    if args.output.resolve()==args.selection_output.resolve(): p.error('Diagnostic and selection outputs must differ')
     if len(q)<2 or not np.all(np.diff(q)>0): p.error('Q2 edges must increase')
     if not np.isfinite(args.nsigma) or args.nsigma<=0: p.error('nsigma must be positive')
     if args.output.resolve()==Path('output/channel_selection').resolve(): p.error('Use a separate diagnostic output directory')
