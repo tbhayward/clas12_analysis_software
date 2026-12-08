@@ -166,7 +166,8 @@ public static void main(String[] args) {
             // boolean process_event = filter.isValid(research_Event);
             boolean process_event = filter.isValid(research_Event) && 
                 (runnum == 11 ||  // MC
-                userProvidedOverride == 1 || // skip QADB
+                userProvidedOverride == 1 
+                // || // skip QADB
                 // qa.pass(runnum, evnum)
                 );
             if (runnum == 5247) process_event = false; // sector 4 loss, should be removed by qa but maybe early events need it too?
