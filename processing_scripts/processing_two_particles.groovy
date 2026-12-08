@@ -278,6 +278,8 @@ public static void main(String[] args) {
             boolean applyInverseISR = Eb.isRadiativeApplied() && Eb.getEgammaGeV() > 0.0
             double Egamma = 0.0, isrTheta = 0.0, isrPhi = 0.0
 
+            println("HELLO WORLD");
+
             if (process_event) {
                 int num_p1 = research_Event.countByPid(p1_Str.toInteger())
 
