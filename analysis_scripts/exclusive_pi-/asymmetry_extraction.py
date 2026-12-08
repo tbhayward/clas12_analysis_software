@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Fit the five nominal polarized ratios in each of the 24 pion-minus bins.
+"""Fit RGB and RGC separately in each of the 24 pion-minus bins.
 
-One fit combines RGB and RGC. The same likelihood fits each period separately
-for comparison. The two unpolarized cosine coefficients default to zero.
+RGB fits beam spin. RGC fits all five polarized ratios. Both can fit the two
+unpolarized cosine ratios with --float-uu. Individual periods are also fitted.
 """
 
 import argparse
@@ -68,9 +68,8 @@ def initialize_worker(groups, dilution, fixed_uu):
 
 
 def fit_one_bin(bin_number, scope):
-    # The combined fit shares coefficients across periods while keeping
-    # a separate charge normalization inside the likelihood for each period.
-    datasets = PERIODS if scope == "combined" else [scope]
+    # Within RGB or RGC, share coefficients but keep each period's exposure separate.
+    datasets = FIT_SCOPES[scope]
     groups = []
     for name in datasets:
         group = FIT_GROUPS[name]
@@ -82,7 +81,9 @@ def fit_one_bin(bin_number, scope):
         groups.append({"events": {key: values[in_bin] for key, values in events.items()},
                        "states": group["states"]})
     try:
-        result = fit(groups, FIT_DILUTION[bin_number], fixed_uu=FIT_FIXED_UU)
+        # RGB has no target-dependent coefficients and needs no ND3 dilution.
+        dilution = (1., 0.) if scope.startswith("RGB") else FIT_DILUTION[bin_number]
+        result = fit(groups, dilution, fixed_uu=FIT_FIXED_UU)
     except (ValueError, RuntimeError, np.linalg.LinAlgError) as error:
         result = {"status": "failed", "error": str(error)}
     return {"bin": bin_number, "scope": scope, **result}
@@ -96,8 +97,7 @@ def fit_all_bins(groups, dilution, audit, identity, output, workers, fixed_uu):
     fit_dir = output / "fits"
     fit_dir.mkdir(exist_ok=True)
     results = []
-    # The star inserts the six period names after the combined entry.
-    scopes = ["combined", *PERIODS]
+    scopes = list(FIT_SCOPES)
 
     with ProcessPoolExecutor(max_workers=workers, initializer=initialize_worker,
                              initargs=(groups, dilution, fixed_uu)) as pool:
@@ -119,6 +119,13 @@ def fit_all_bins(groups, dilution, audit, identity, output, workers, fixed_uu):
 
 PERIODS=['RGB_spring2019_D2','RGB_fall2019_D2','RGB_spring2020_D2',
          'RGC_summer2022_ND3','RGC_fall2022_ND3','RGC_spring2023_ND3']
+
+# The scope determines exactly which selected trees enter one likelihood.
+FIT_SCOPES = {
+    "RGB": PERIODS[:3],
+    "RGC": PERIODS[3:],
+    **{period: [period] for period in PERIODS},
+}
 
 
 # The old ROOT values for runs corrected from the NMR sign audit.
@@ -471,8 +478,9 @@ def plot_results(output, results, groups, float_uu):
         sums[scope] = np.bincount(events["bin"], weights=events["minus_tprime"],
                                   minlength=NUM_BINS + 1)[1:]
     # Sum the counts and coordinates before dividing so each candidate has equal weight.
-    counts["combined"] = sum(counts.values())
-    sums["combined"] = sum(sums.values())
+    for scope in ("RGB", "RGC"):
+        counts[scope] = sum(counts[period] for period in FIT_SCOPES[scope])
+        sums[scope] = sum(sums[period] for period in FIT_SCOPES[scope])
     means = {scope: np.divide(sums[scope], n, out=np.full(NUM_BINS, np.nan), where=n > 0)
              for scope, n in counts.items()}
     labels = {
@@ -488,10 +496,17 @@ def plot_results(output, results, groups, float_uu):
             "UU_cos_2phi": r"$F_{UU}^{\cos 2\phi}/F_{UU}$",
             **labels,
         }
-    columns = 4 if float_uu else 3
-    for scope in ["combined", *PERIODS]:
-        fig, axes = plt.subplots(2, columns, figsize=(4 * columns, 7), layout="constrained")
-        for ax, (name, label) in zip(axes.flat, labels.items()):
+    for scope in FIT_SCOPES:
+        if scope.startswith("RGB"):
+            names = NAMES[:3] if float_uu else ["LU_sin_phi"]
+            scope_labels = {name: labels[name] for name in names}
+            fig, axes = plt.subplots(1, len(names), figsize=(5 * len(names) + 1, 4.5),
+                                     layout="constrained", squeeze=False)
+        else:
+            scope_labels = labels
+            columns = 4 if float_uu else 3
+            fig, axes = plt.subplots(2, columns, figsize=(4 * columns, 7), layout="constrained")
+        for ax, (name, label) in zip(axes.flat, scope_labels.items()):
             for xbin, color in enumerate(("#0072B2", "#D55E00", "#009E73", "#78409A")):
                 rows = [row for row in results if row["scope"] == scope and row["status"] == "valid"
                         and name in row["names"] and (row["bin"] - 1) // 6 == xbin]
@@ -508,8 +523,11 @@ def plot_results(output, results, groups, float_uu):
             ax.axhline(0, color=".55", linewidth=.7)
             ax.grid(color=".9")
         handles, names = axes.flat[0].get_legend_handles_labels()
-        axes.flat[-1].axis("off")
-        axes.flat[-1].legend(handles, names, loc="center", frameon=False)
+        if scope.startswith("RGB"):
+            axes.flat[0].legend(handles, names, frameon=False, fontsize=9)
+        else:
+            axes.flat[-1].axis("off")
+            axes.flat[-1].legend(handles, names, loc="center", frameon=False)
         fig.suptitle(f"Exclusive π⁻ · {scope}")
         fig.savefig(folder / f"{scope}.png", dpi=180)
         plt.close(fig)

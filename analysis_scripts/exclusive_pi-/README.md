@@ -75,9 +75,13 @@ python3 asymmetry_extraction.py
 
 The script reads the selected ROOT registry, the joint dilution JSON and
 `imports/run_info.csv`. It checks that selection and dilution have the same
-cut-set ID. Each of the 24 bins has a combined RGB and RGC fit and a fit for
-each of the six periods. The combined fit shares the structure-function
-ratios across periods and keeps the charge normalization separate.
+cut-set ID. Each bin has a fit pooling the three RGB periods and a separate
+fit pooling the three RGC periods. The script also fits the six periods
+individually. Pooled fits share the structure-function ratios within the
+group and keep the charge normalization separate for each period.
+
+RGB fits the beam-spin ratio. RGC fits all five polarized ratios. With
+`--float-uu`, RGB fits three ratios and RGC fits seven.
 
 The nominal fit fixes both unpolarized cosine ratios to zero. Use
 `python3 asymmetry_extraction.py --float-uu` to fit them as well. The two
