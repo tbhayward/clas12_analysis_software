@@ -92,7 +92,7 @@ def make_nll(data, sideband, correct):
     return nll
 
 
-def fit(data, sideband, correct):
+def fit(data, sideband, correct, fixed_uu=(0.0, 0.0)):
     from iminuit import Minuit
     npar = 6 if correct else 3
     names = NAMES + ([n + '_background' for n in NAMES] if correct else [])
@@ -105,12 +105,23 @@ def fit(data, sideband, correct):
         return dict(status='insufficient sideband events')
     #endif
     nll = make_nll(data, sideband, correct)
+    free = [i for i in range(npar) if fixed_uu is None or i % 3 == 2]
+    free_names = [names[i] for i in free]
+    template = np.array(INITIAL * (2 if correct else 1))
+    if fixed_uu is not None:
+        template[0::3], template[1::3] = fixed_uu
+    #endif
+    def expand(pars):
+        p = template.copy(); p[free] = pars
+        return p
+    def reduced_nll(*pars):
+        return nll(*expand(pars))
     def run(start, retry=False):
-        m = Minuit(nll, *start, name=names)
+        m = Minuit(reduced_nll, *np.asarray(start)[free], name=free_names)
         m.errordef = Minuit.LIKELIHOOD
         m.print_level = 0
         m.strategy = 2 if retry else 1
-        m.limits = [PARAMETER_LIMITS] * npar
+        m.limits = [PARAMETER_LIMITS] * len(free)
         if retry:
             m.migrad(ncall=20000)
             if not m.valid:
@@ -125,12 +136,12 @@ def fit(data, sideband, correct):
     def good(m):
         return (bool(m.valid) and m.covariance is not None
                 and np.isfinite(m.fval) and m.fval < INVALID_NLL
-                and all(np.isfinite(m.errors[n]) and m.errors[n] > 0 for n in names)
+                and all(np.isfinite(m.errors[n]) and m.errors[n] > 0 for n in free_names)
                 and np.all(np.isfinite(np.asarray(m.covariance))))
     m = run(INITIAL * (2 if correct else 1))
     attempted = [m]
     if not good(m):
-        previous = np.array(list(m.values))
+        previous = expand(list(m.values))
         zero_lu = previous.copy(); zero_lu[2::3] = 0.0
         only_lu = np.zeros(npar); only_lu[2::3] = previous[2::3]
         for seed in (np.zeros(npar), zero_lu, only_lu):
@@ -143,9 +154,15 @@ def fit(data, sideband, correct):
         return dict(status='optimizer failed')
     #endif
     best = min(valid or finite, key=lambda candidate: candidate.fval)
-    p = np.asarray(list(best.values))
-    cov = np.asarray(best.covariance) if good(best) else None
-    eig = np.linalg.eigvalsh(cov) if cov is not None else None
+    p = expand(list(best.values))
+    reduced_cov = np.asarray(best.covariance) if good(best) else None
+    cov = None
+    errors = None
+    if reduced_cov is not None:
+        cov = np.zeros((npar,npar)); cov[np.ix_(free,free)] = reduced_cov
+        errors = np.zeros(npar); errors[free] = [float(best.errors[n]) for n in free_names]
+    #endif
+    eig = np.linalg.eigvalsh(reduced_cov) if reduced_cov is not None else None
     condition = float(eig[-1] / eig[0]) if eig is not None and eig[0] > 0 else None
     warnings = []
     if best.fmin.has_parameters_at_limit: warnings.append('parameter_at_limit')
@@ -155,7 +172,9 @@ def fit(data, sideband, correct):
     # A limit warning is diagnostic only; do not suppress otherwise valid fits.
     return dict(status='ok' if good(best) else 'invalid Minuit fit',
                 parameters=p.tolist(), covariance=cov.tolist() if cov is not None else None,
-                errors=[float(best.errors[n]) for n in names] if cov is not None else None,
+                errors=errors.tolist() if errors is not None else None,
+                fixed_parameters={names[i]:float(p[i]) for i in range(npar) if i not in free},
+                free_parameter_order=free_names,
                 covariance_condition=condition, warnings=warnings,
                 minuit_valid=bool(best.valid), minuit_accurate=bool(best.fmin.has_accurate_covar),
                 edm=float(best.fmin.edm) if np.isfinite(best.fmin.edm) else None,
@@ -164,7 +183,7 @@ def fit(data, sideband, correct):
                 n_signal=len(hsig), n_plus=int(np.sum(hsig==1)), n_minus=int(np.sum(hsig==-1)),
                 n_sideband=sum(len(h) for z,h,f in sideband))
 
-def fit_bin(periods, root, overrides, correction, bid, manifests):
+def fit_bin(periods, root, overrides, correction, bid, manifests, fixed_uu):
     data=[]; side=[]; arrays=[]; fractions={}; counts={}; missing=False
     for period,m in manifests.items():
         info=m['bins'][bid-1]; f=info['background_fraction']
@@ -181,17 +200,17 @@ def fit_bin(periods, root, overrides, correction, bid, manifests):
         data.append((z,h,f if correction and f is not None else 0.))
         if correction and len(s): side.append((zs,hs,1.))
     #endfor
-    res=dict(status='sideband unavailable') if missing else fit(data,side,correction)
+    res=dict(status='sideband unavailable') if missing else fit(data,side,correction,fixed_uu)
     res.update(bin=bid,periods=counts,background_fractions=fractions,background_corrected=correction)
     if arrays:
-        a=np.concatenate(arrays); res['means']={k:float(np.mean(a[k])) for k in ('x','Q2','minus_tprime','epsilon','W','y')}; res['epsilon_std']=float(np.std(a['epsilon']))
+        a=np.concatenate(arrays); res['means']={k:float(np.mean(a[k])) for k in ('x','Q2','minus_tprime','epsilon','W','y')}; res['epsilon_std']=float(np.std(a['epsilon'])); res['epsilon_quantiles']=np.quantile(a['epsilon'],[.05,.5,.95]).tolist(); res['Q2_quantiles']=np.quantile(a['Q2'],[.05,.5,.95]).tolist()
     #endif
     return res
 
 
-def write_group(periods, qedges, rows, overrides, correction, out):
+def write_group(periods, qedges, rows, overrides, correction, out, fixed_uu):
     out.mkdir(parents=True, exist_ok=True)
-    write_json(out/'fits.json',dict(parameter_order=NAMES+([n+'_background' for n in NAMES] if correction else []),qedges=qedges,periods=periods,polarization_overrides=overrides,covariance_method='Minuit HESSE; pi+ RGA UU/LU comparison conventions',parameter_limits=list(PARAMETER_LIMITS),likelihood_support='observed event factors and conditional probabilities; no epsilon-phi grid',rows=rows))
+    write_json(out/'fits.json',dict(parameter_order=NAMES+([n+'_background' for n in NAMES] if correction else []),qedges=qedges,periods=periods,fixed_uu=fixed_uu,uncertainty_note='HESSE conditional on fixed UU; zero errors for fixed parameters are not measurements',polarization_overrides=overrides,covariance_method='Minuit HESSE; pi+ RGA UU/LU comparison conventions',parameter_limits=list(PARAMETER_LIMITS),likelihood_support='observed event factors and conditional probabilities; no epsilon-phi grid',rows=rows))
     with (out/'fits.csv').open('w') as f:
         fields=['bin','status','n_signal','n_plus','n_minus','x','Q2','minus_tprime','epsilon','epsilon_std']+NAMES+[n+'_err' for n in NAMES]+[f'cov_{i}{j}' for i in range(3) for j in range(3)]
         writer=csv.DictWriter(f,fieldnames=fields); writer.writeheader()
@@ -209,7 +228,9 @@ def write_group(periods, qedges, rows, overrides, correction, out):
             for k,name in enumerate(NAMES):
                 ax=axes[k,j]; ax.axhline(0,color='0.6',ls='--',lw=.8)
                 rr=[r for r in rows[iq*24+j*6:iq*24+(j+1)*6] if r['status']=='ok']
-                if rr: ax.errorbar([r['means']['minus_tprime'] for r in rr],[r['parameters'][k] for r in rr],yerr=[r['errors'][k] for r in rr],fmt='o',color='black',ms=4,capsize=2)
+                if fixed_uu is not None and k < 2:
+                    ax.axhline(fixed_uu[k],color='tab:blue',ls=':'); ax.text(.05,.90,'Fixed (not fitted)',transform=ax.transAxes,fontsize=9)
+                elif rr: ax.errorbar([r['means']['minus_tprime'] for r in rr],[r['parameters'][k] for r in rr],yerr=[r['errors'][k] for r in rr],fmt='o',color='black',ms=4,capsize=2)
                 ax.set_xlim(TP[0],TP[-1]); ax.tick_params(direction='in',top=True,right=True)
                 ax.set_ylim((-1.0, 1.0) if k < 2 else (-0.4, 0.4))
                 if k==0: ax.set_title(f'{XB[j]:.2f} < xB < {XB[j+1]:.2f}')
@@ -217,11 +238,13 @@ def write_group(periods, qedges, rows, overrides, correction, out):
                 if k==2: ax.set_xlabel(r'$-t\prime$ (GeV$^2$)')
             #endfor
         #endfor
-        fig.suptitle(f'{out.name} | Q² bin {iq+1} | '+('sideband corrected' if correction else 'uncorrected preliminary')); fig.tight_layout(rect=(0,0,1,.96)); fig.savefig(out/f'ratios_q{iq+1}.pdf'); plt.close(fig)
+        fig.suptitle(f'{out.name} | {qedges[iq]:g}–{qedges[iq+1]:g} GeV² Q² | '+('sideband corrected' if correction else 'uncorrected preliminary')); fig.tight_layout(rect=(0,0,1,.96)); fig.savefig(out/f'ratios_q{iq+1}.pdf'); plt.close(fig)
     #endfor
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--selection',type=Path,default=Path('output/channel_selection')); p.add_argument('--output',type=Path,default=Path('output/asymmetries')); p.add_argument('--periods',nargs='+',choices=PERIODS,default=list(PERIODS)); p.add_argument('--combine-energy',action='store_true'); p.add_argument('--sideband',action='store_true'); p.add_argument('--polarization',action='append',default=[],metavar='PERIOD=VALUE'); p.add_argument('--workers',type=int,default=10); args=p.parse_args(); overrides={}
+    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--selection',type=Path,default=Path('output/channel_selection')); p.add_argument('--output',type=Path,default=Path('output/asymmetries')); p.add_argument('--periods',nargs='+',choices=PERIODS,default=list(PERIODS)); p.add_argument('--combine-energy',action='store_true'); p.add_argument('--sideband',action='store_true'); p.add_argument('--polarization',action='append',default=[],metavar='PERIOD=VALUE'); p.add_argument('--workers',type=int,default=10); p.add_argument('--fixed-uu',nargs=2,type=float,default=[0.,0.],metavar=('COSPHI','COS2PHI')); p.add_argument('--float-uu',action='store_true'); args=p.parse_args(); overrides={}
+    fixed_uu = None if args.float_uu else tuple(args.fixed_uu)
+    if fixed_uu is not None and not all(np.isfinite(v) and PARAMETER_LIMITS[0]<=v<=PARAMETER_LIMITS[1] for v in fixed_uu): p.error('fixed UU values must be finite and within parameter limits')
     from iminuit import Minuit  # fail before starting workers if dependency is missing
     for item in args.polarization:
         key,value=item.split('=',1); value=float(value)
@@ -246,9 +269,10 @@ def main():
         for bid in range(1, 24*(len(qedges)-1)+1):
             # Only send the relevant bin metadata; each worker reads its own NPZ files.
             bin_meta = {p: {'bins': {bid-1: m['bins'][bid-1]}} for p,m in manifests.items()}
-            jobs.append((key, bid, (periods, args.selection, overrides, args.sideband, bid, bin_meta)))
+            jobs.append((key, bid, (periods, args.selection, overrides, args.sideband, bid, bin_meta, fixed_uu)))
         #endfor
     #endfor
+    if len({tuple(v[1]) for v in configurations.values()}) != 1: raise ValueError("Inconsistent Q2 binning across energies")
     workers = min(args.workers, len(jobs))
     print(f'Fitting {len(jobs)} energy/period-bin combinations with {workers} workers', flush=True)
     def record(key, bid, result):
@@ -270,7 +294,19 @@ def main():
     for key, (periods, qedges, results) in configurations.items():
         rows = [results[bid] for bid in sorted(results)]
         write_group(periods, qedges, rows, overrides, args.sideband,
-                    args.output/('sideband' if args.sideband else 'raw')/key)
+                    args.output/('sideband' if args.sideband else 'raw')/key, fixed_uu)
     #endfor
+    overlap=[]
+    for bid in sorted(next(iter(configurations.values()))[2]):
+        entry={"bin":bid,"energies":{}}
+        for key, (_, _, results) in configurations.items():
+            r=results[bid]
+            entry["energies"][key]={k:r.get(k) for k in ("status","n_signal","means","epsilon_std","epsilon_quantiles","Q2_quantiles","parameters","errors")}
+        #endfor
+        eps=[r["means"]["epsilon"] for r in entry["energies"].values() if r["status"]=="ok" and r["means"] is not None]
+        entry["epsilon_mean_span_valid"]=max(eps)-min(eps) if len(eps)>1 else None
+        overlap.append(entry)
+    #endfor
+    write_json(args.output/('sideband' if args.sideband else 'raw')/'overlap.json',dict(qedges=next(iter(configurations.values()))[1],fixed_uu=fixed_uu,bins=overlap))
 
 if __name__=='__main__': main()
