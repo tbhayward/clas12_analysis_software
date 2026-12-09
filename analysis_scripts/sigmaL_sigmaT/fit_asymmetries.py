@@ -22,7 +22,7 @@ import numpy as np
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-from channel_selection import PERIODS, XB, TP, write_json
+from channel_selection import PERIODS, XB, TP, NX, NT, NBINS, write_json
 
 NAMES=['FUU_cosphi','FUU_cos2phi','FLU_sinphi']
 
@@ -210,7 +210,7 @@ def fit_bin(periods, root, overrides, correction, bid, manifests, fixed_uu):
 
 def write_group(periods, qedges, rows, overrides, correction, out, fixed_uu):
     out.mkdir(parents=True, exist_ok=True)
-    write_json(out/'fits.json',dict(parameter_order=NAMES+([n+'_background' for n in NAMES] if correction else []),qedges=qedges,periods=periods,fixed_uu=fixed_uu,uncertainty_note='HESSE conditional on fixed UU; zero errors for fixed parameters are not measurements',polarization_overrides=overrides,covariance_method='Minuit HESSE; pi+ RGA UU/LU comparison conventions',parameter_limits=list(PARAMETER_LIMITS),likelihood_support='observed event factors and conditional probabilities; no epsilon-phi grid',rows=rows))
+    write_json(out/'fits.json',dict(parameter_order=NAMES+([n+'_background' for n in NAMES] if correction else []),qedges=qedges,xedges=XB.tolist(),tpedges=TP.tolist(),periods=periods,fixed_uu=fixed_uu,uncertainty_note='HESSE conditional on fixed UU; zero errors for fixed parameters are not measurements',polarization_overrides=overrides,covariance_method='Minuit HESSE; pi+ RGA UU/LU comparison conventions',parameter_limits=list(PARAMETER_LIMITS),likelihood_support='observed event factors and conditional probabilities; no epsilon-phi grid',rows=rows))
     with (out/'fits.csv').open('w') as f:
         fields=['bin','status','n_signal','n_plus','n_minus','x','Q2','minus_tprime','epsilon','epsilon_std']+NAMES+[n+'_err' for n in NAMES]+[f'cov_{i}{j}' for i in range(3) for j in range(3)]
         writer=csv.DictWriter(f,fieldnames=fields); writer.writeheader()
@@ -223,11 +223,11 @@ def write_group(periods, qedges, rows, overrides, correction, out, fixed_uu):
         #endfor
     #endwith
     for iq in range(len(qedges)-1):
-        fig,axes=plt.subplots(3,4,figsize=(14,8),sharex=True)
-        for j in range(4):
+        fig,axes=plt.subplots(3,NX,figsize=(14,8),sharex=True,squeeze=False)
+        for j in range(NX):
             for k,name in enumerate(NAMES):
                 ax=axes[k,j]; ax.axhline(0,color='0.6',ls='--',lw=.8)
-                rr=[r for r in rows[iq*24+j*6:iq*24+(j+1)*6] if r['status']=='ok']
+                rr=[r for r in rows[iq*NBINS+j*NT:iq*NBINS+(j+1)*NT] if r['status']=='ok']
                 if fixed_uu is not None and k < 2:
                     ax.axhline(fixed_uu[k],color='tab:blue',ls=':'); ax.text(.05,.90,'Fixed (not fitted)',transform=ax.transAxes,fontsize=9)
                 elif rr: ax.errorbar([r['means']['minus_tprime'] for r in rr],[r['parameters'][k] for r in rr],yerr=[r['errors'][k] for r in rr],fmt='o',color='black',ms=4,capsize=2)
@@ -240,6 +240,11 @@ def write_group(periods, qedges, rows, overrides, correction, out, fixed_uu):
         #endfor
         fig.suptitle(f'{out.name} | {qedges[iq]:g}–{qedges[iq+1]:g} GeV² Q² | '+('sideband corrected' if correction else 'uncorrected preliminary')); fig.tight_layout(rect=(0,0,1,.96)); fig.savefig(out/f'ratios_q{iq+1}.pdf'); plt.close(fig)
     #endfor
+    for path in out.glob('ratios_q*.pdf'):
+        suffix = path.stem.removeprefix('ratios_q')
+        if suffix.isdigit() and int(suffix) >= len(qedges): path.unlink()
+    #endfor
+
 
 def main():
     p=argparse.ArgumentParser(description=__doc__); p.add_argument('--selection',type=Path,default=Path('output/channel_selection')); p.add_argument('--output',type=Path,default=Path('output/asymmetries')); p.add_argument('--periods',nargs='+',choices=PERIODS,default=list(PERIODS)); p.add_argument('--combine-energy',action='store_true'); p.add_argument('--sideband',action='store_true'); p.add_argument('--polarization',action='append',default=[],metavar='PERIOD=VALUE'); p.add_argument('--workers',type=int,default=10); p.add_argument('--fixed-uu',nargs=2,type=float,default=[0.,0.],metavar=('COSPHI','COS2PHI')); p.add_argument('--float-uu',action='store_true'); args=p.parse_args(); overrides={}
@@ -262,11 +267,17 @@ def main():
     for key, periods in groups.items():
         manifests = {p: json.loads((args.selection/p/'selection.json').read_text()) for p in periods}
         qedges = manifests[periods[0]]['qedges']
+        for period, manifest in manifests.items():
+            if (manifest.get('xedges') != XB.tolist() or manifest.get('tpedges') != TP.tolist()
+                    or len(manifest['bins']) != NBINS*(len(manifest['qedges'])-1)):
+                raise ValueError(f'{period}: selection binning does not match current scripts; rerun channel_selection.py')
+            #endif
+        #endfor
         if any(m['qedges'] != qedges for m in manifests.values()):
             raise ValueError('Inconsistent Q2 binning')
         #endif
         configurations[key] = (periods, qedges, {})
-        for bid in range(1, 24*(len(qedges)-1)+1):
+        for bid in range(1, NBINS*(len(qedges)-1)+1):
             # Only send the relevant bin metadata; each worker reads its own NPZ files.
             bin_meta = {p: {'bins': {bid-1: m['bins'][bid-1]}} for p,m in manifests.items()}
             jobs.append((key, bid, (periods, args.selection, overrides, args.sideband, bid, bin_meta, fixed_uu)))
@@ -307,6 +318,6 @@ def main():
         entry["epsilon_mean_span_valid"]=max(eps)-min(eps) if len(eps)>1 else None
         overlap.append(entry)
     #endfor
-    write_json(args.output/('sideband' if args.sideband else 'raw')/'overlap.json',dict(qedges=next(iter(configurations.values()))[1],fixed_uu=fixed_uu,bins=overlap))
+    write_json(args.output/('sideband' if args.sideband else 'raw')/'overlap.json',dict(qedges=next(iter(configurations.values()))[1],xedges=XB.tolist(),tpedges=TP.tolist(),fixed_uu=fixed_uu,bins=overlap))
 
 if __name__=='__main__': main()

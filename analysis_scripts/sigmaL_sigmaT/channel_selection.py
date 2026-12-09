@@ -27,7 +27,9 @@ import matplotlib.pyplot as plt
 
 MP, MPI, ME = .9382720813, .1349768, .00051099895
 XB = np.array([.10,.25,.35,.45,.60])
-TP = np.array([.05,.25,.45,.65,.85,1.05,1.25])
+TP = np.array([.05,.25,.65,1.25])
+NX, NT = len(XB)-1, len(TP)-1
+NBINS = NX * NT
 PERIODS = dict(rga_fa18_inb=10.604,rga_fa18_out=10.604,
                rga_sp18_inb=10.594,rga_sp18_out=10.594,rga_sp19_inb=10.2,
                rgk_sp24_out_8477=8.477,rgk_sp24_out_6395=6.395)
@@ -66,8 +68,8 @@ def tmin_exact(q2,w):
 
 def bin_indices(x,tp,q2,qedges):
     ix,it,iq=[np.searchsorted(edges,v,side='right')-1 for edges,v in ((XB,x),(TP,tp),(qedges,q2))]
-    valid=(ix>=0)&(ix<4)&(it>=0)&(it<6)&(iq>=0)&(iq<len(qedges)-1)&np.isfinite(x)&np.isfinite(tp)&np.isfinite(q2)
-    return np.where(valid,iq*24+ix*6+it,-1)
+    valid=(ix>=0)&(ix<NX)&(it>=0)&(it<NT)&(iq>=0)&(iq<len(qedges)-1)&np.isfinite(x)&np.isfinite(tp)&np.isfinite(q2)
+    return np.where(valid,iq*NBINS+ix*NT+it,-1)
 
 def derive(a,energy,qedges):
     e,p,pi=track(a,'e',ME),track(a,'p1',MP),track(a,'p2',MPI)
@@ -88,7 +90,7 @@ def derive(a,energy,qedges):
 def cache_period(source,folder,energy,qedges,args):
     import uproot
     folder.mkdir(parents=True,exist_ok=True)
-    st=source.stat(); sig=dict(source=str(source.resolve()),size=st.st_size,mtime=st.st_mtime_ns,energy=energy,qedges=qedges.tolist(),max_entries=args.max_entries,code=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
+    st=source.stat(); sig=dict(source=str(source.resolve()),size=st.st_size,mtime=st.st_mtime_ns,energy=energy,qedges=qedges.tolist(),xedges=XB.tolist(),tpedges=TP.tolist(),max_entries=args.max_entries,code=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     manifest=folder/'manifest.json'
     if manifest.exists() and not args.rebuild_cache:
         old=json.loads(manifest.read_text())
@@ -199,15 +201,15 @@ def select_period(cache,meta,out,qedges,args):
     (final/"selection.json").unlink(missing_ok=True)
     selected_records=[]
     for iq in range(len(qedges)-1):
-        figs=[plt.subplots(4,6,figsize=(18,11)) for _ in range(5)]
-        for j in range(24):
-            bid=iq*24+j
+        figs=[plt.subplots(NX,NT,figsize=(12,11),squeeze=False) for _ in range(5)]
+        for j in range(NBINS):
+            bid=iq*NBINS+j
             a=np.concatenate([c[c['bin']==bid] for c in chunks]) if chunks else np.empty(0,DTYPE)
             f,edges,y=fit_peak(a['Mh_gammagamma'],'pi0',truncated,args.nsigma)
             ax=figs[0][1].flat[j]
             plot_fit(ax,f,edges,y)
             ax.set_xlabel(r'$M_{\gamma\gamma}$ (GeV)',fontsize=9)
-            ax.set_title(f'Bin {j+1}: {XB[j//6]:.2f}–{XB[j//6+1]:.2f}, {TP[j%6]:.2f}–{TP[j%6+1]:.2f}',fontsize=9)
+            ax.set_title(f'Bin {j+1}: {XB[j//NT]:.2f}–{XB[j//NT+1]:.2f}, {TP[j%NT]:.2f}–{TP[j%NT+1]:.2f}',fontsize=9)
             current=a[(a['Mh_gammagamma']>=f['cut'][0])&(a['Mh_gammagamma']<=f['cut'][1])] if f['usable'] else a[:0]
             def exclusive_mask(events):
                 return (np.abs(events['mx2_full']) < args.mx2_max) & (events['p_miss'] < args.pmiss_max)
@@ -238,7 +240,7 @@ def select_period(cache,meta,out,qedges,args):
                 ax.axvline(reference,color='tab:red',ls='--',lw=1)
                 ax.set_xlim(*limits); ax.set_xlabel(label,fontsize=9)
                 ax.tick_params(labelsize=8,direction='in',top=True,right=True)
-                ax.set_title(f'Bin {j+1}: {XB[j//6]:.2f}–{XB[j//6+1]:.2f}, {TP[j%6]:.2f}–{TP[j%6+1]:.2f}',fontsize=9)
+                ax.set_title(f'Bin {j+1}: {XB[j//NT]:.2f}–{XB[j//NT+1]:.2f}, {TP[j%NT]:.2f}–{TP[j%NT+1]:.2f}',fontsize=9)
                 ax.text(.97,.95,f'N = {len(v):,}\nIn range = {counts.sum():,}',transform=ax.transAxes,ha='right',va='top',fontsize=8)
                 stats[name]=dict(entries=len(v),in_range=int(counts.sum()),quantiles=np.quantile(v,[.01,.05,.16,.5,.84,.95,.99]).tolist() if len(v) else None)
             #endfor
@@ -261,8 +263,22 @@ def select_period(cache,meta,out,qedges,args):
         fig.colorbar(im,ax=ax,label='Events'); ax.set_xlabel(xl); ax.set_ylabel(yl); ax.set_title(f'{out.name} | mass selection only | all kinematic bins'); ax.tick_params(direction='in',top=True,right=True)
         fig.tight_layout(); fig.savefig(out/f'{name}.pdf'); plt.close(fig)
     #endfor
-    write_json(out/'diagnostics.json',dict(period=out.name,energy=meta['signature']['energy'],qedges=qedges.tolist(),truncated=truncated,nsigma=args.nsigma,selection_stage='mass_only_not_for_mle',quantile_levels=[.01,.05,.16,.5,.84,.95,.99],bins=records,cache_signature=meta['signature']))
-    write_json(final/'selection.json',dict(period=out.name,energy=meta['signature']['energy'],qedges=qedges.tolist(),truncated=truncated,nsigma=args.nsigma,selection_stage='preliminary_fixed_cuts',mx2_max=args.mx2_max,pmiss_max=args.pmiss_max,bins=selected_records,cache_signature=meta['signature']))
+    write_json(out/'diagnostics.json',dict(period=out.name,energy=meta['signature']['energy'],qedges=qedges.tolist(),xedges=XB.tolist(),tpedges=TP.tolist(),truncated=truncated,nsigma=args.nsigma,selection_stage='mass_only_not_for_mle',quantile_levels=[.01,.05,.16,.5,.84,.95,.99],bins=records,cache_signature=meta['signature']))
+    write_json(final/'selection.json',dict(period=out.name,energy=meta['signature']['energy'],qedges=qedges.tolist(),xedges=XB.tolist(),tpedges=TP.tolist(),truncated=truncated,nsigma=args.nsigma,selection_stage='preliminary_fixed_cuts',mx2_max=args.mx2_max,pmiss_max=args.pmiss_max,bins=selected_records,cache_signature=meta['signature']))
+    # Remove stale numbered products from previous, finer binning only.
+    for folder, pattern, prefix, limit in ((out, 'candidate_bin_*.npz', 'candidate_bin_', len(records)),
+                                            (final, 'bin_*.npz', 'bin_', len(records))):
+        for path in folder.glob(pattern):
+            suffix = path.stem.removeprefix(prefix)
+            if suffix.isdigit() and int(suffix) > limit: path.unlink()
+        #endfor
+    #endfor
+    for kind in ['mass'] + [x[0] for x in specs]:
+        for path in out.glob(f'{kind}_q*.pdf'):
+            suffix = path.stem.removeprefix(f'{kind}_q')
+            if suffix.isdigit() and int(suffix) >= len(qedges): path.unlink()
+        #endfor
+    #endfor
     print(f"{out.name}: {sum(r['signal'] for r in selected_records):,} final selected events",flush=True)
     print(f"{out.name}: {sum(r['initial'] for r in records):,} baseline -> {sum(r['mass_selected'] for r in records):,} mass-selected candidates",flush=True)
 
@@ -273,7 +289,7 @@ def process_period(period, q, args):
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--input-dir',type=Path,default=Path('/volatile/clas12/thayward/pi0_sigmaL_sigmaT')); p.add_argument('--cache-dir',type=Path,default=Path('/volatile/clas12/thayward/cache/pi0_sigmaL_sigmaT')); p.add_argument('--output',type=Path,default=Path('output/channel_diagnostics')); p.add_argument('--periods',nargs='+',choices=PERIODS,default=list(PERIODS)); p.add_argument('--q2-edges',nargs='+',type=float,default=[1,100]); p.add_argument('--mass-mode',choices=['auto','truncated','wide'],default='auto'); p.add_argument('--nsigma',type=float,default=2); p.add_argument('--max-entries',type=int); p.add_argument('--rebuild-cache',action='store_true'); p.add_argument('--mx2-max',type=float,default=.03); p.add_argument('--pmiss-max',type=float,default=.25); p.add_argument('--selection-output',type=Path,default=Path('output/channel_selection')); p.add_argument('--workers',type=int,default=10); args=p.parse_args(); q=np.array(args.q2_edges)
+    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--input-dir',type=Path,default=Path('/volatile/clas12/thayward/pi0_sigmaL_sigmaT')); p.add_argument('--cache-dir',type=Path,default=Path('/volatile/clas12/thayward/cache/pi0_sigmaL_sigmaT')); p.add_argument('--output',type=Path,default=Path('output/channel_diagnostics')); p.add_argument('--periods',nargs='+',choices=PERIODS,default=list(PERIODS)); p.add_argument('--q2-edges',nargs='+',type=float,default=[1.0,1.5,2.5,4.0]); p.add_argument('--mass-mode',choices=['auto','truncated','wide'],default='auto'); p.add_argument('--nsigma',type=float,default=2); p.add_argument('--max-entries',type=int); p.add_argument('--rebuild-cache',action='store_true'); p.add_argument('--mx2-max',type=float,default=.03); p.add_argument('--pmiss-max',type=float,default=.25); p.add_argument('--selection-output',type=Path,default=Path('output/channel_selection')); p.add_argument('--workers',type=int,default=10); args=p.parse_args(); q=np.array(args.q2_edges)
     if not all(np.isfinite(v) and v>0 for v in (args.mx2_max,args.pmiss_max)): p.error('Exclusivity thresholds must be positive and finite')
     if args.output.resolve()==args.selection_output.resolve(): p.error('Diagnostic and selection outputs must differ')
     if len(q)<2 or not np.all(np.diff(q)>0): p.error('Q2 edges must increase')
