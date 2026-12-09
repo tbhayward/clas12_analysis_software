@@ -211,6 +211,7 @@ def write_group(periods, qedges, rows, overrides, correction, out):
                 rr=[r for r in rows[iq*24+j*6:iq*24+(j+1)*6] if r['status']=='ok']
                 if rr: ax.errorbar([r['means']['minus_tprime'] for r in rr],[r['parameters'][k] for r in rr],yerr=[r['errors'][k] for r in rr],fmt='o',color='black',ms=4,capsize=2)
                 ax.set_xlim(TP[0],TP[-1]); ax.tick_params(direction='in',top=True,right=True)
+                ax.set_ylim((-1.0, 1.0) if k < 2 else (-0.4, 0.4))
                 if k==0: ax.set_title(f'{XB[j]:.2f} < xB < {XB[j+1]:.2f}')
                 if j==0: ax.set_ylabel([r'$F_{UU}^{\cos\phi}/F_{UU}$',r'$F_{UU}^{\cos 2\phi}/F_{UU}$',r'$F_{LU}^{\sin\phi}/F_{UU}$'][k])
                 if k==2: ax.set_xlabel(r'$-t\prime$ (GeV$^2$)')
