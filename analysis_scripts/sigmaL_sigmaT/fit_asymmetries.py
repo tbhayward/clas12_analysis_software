@@ -246,16 +246,225 @@ def write_group(periods, qedges, rows, overrides, correction, out, fixed_uu):
     #endfor
 
 
+# Joint L/T mode: compact longitudinal fraction at epsilon=1, u=R/(1+R).
+# d is the LU ratio at epsilon=1 (a normalization parameter, not a BSA).
+def profile_lt(eps, zlu, h, uu, grid_points=101):
+    from scipy.optimize import brentq, minimize_scalar
+    eps, zlu, h, uu = map(np.asarray, (eps,zlu,h,uu))
+    cache = {}
+    def profile(u):
+        u = float(u)
+        if u in cache: return cache[u]
+        den = (1-u)+u*eps
+        # eps=0 gives zero LU analyzing power; use the continuous zero-LU
+        # convention at the limiting u=1 point only if zlu is also zero.
+        if np.any((den<=0)&(zlu!=0)):
+            return (np.inf,0.)
+        #endif
+        k = np.divide(zlu, den*uu, out=np.zeros_like(zlu), where=den>0)
+        v = h*k
+        vmax = float(np.max(np.abs(k)))
+        if vmax == 0:
+            result = (len(h)*np.log(2.),0.)
+        else:
+            # Require both helicity probabilities to be positive at each event.
+            # No hypothetical epsilon/phi grid and no arbitrary bound on R.
+            lim = (1.-1.e-12)/vmax
+            def score(d): return float(np.sum(v/(1+d*v)))
+            sl, sr = score(-lim), score(lim)
+            if sl <= 0: d = -lim
+            elif sr >= 0: d = lim
+            else: d = brentq(score,-lim,lim,xtol=1.e-12)
+            #endif
+            result = (float(len(h)*np.log(2.)-np.sum(np.log1p(d*v))),float(d))
+        #endif
+        cache[u] = result
+        return result
+    #enddef
+    grid = np.linspace(0.,1.,grid_points)
+    nlls = np.array([profile(u)[0] for u in grid])
+    candidates = [0.,1.]
+    for lo,hi in ((grid[0],grid[1]),(grid[-2],grid[-1])):
+        opt=minimize_scalar(lambda u:profile(u)[0],bounds=(lo,hi),method="bounded",options={"xatol":1.e-10})
+        candidates.append(float(opt.x))
+    #endfor
+    for i in range(1,len(grid)-1):
+        if nlls[i] <= nlls[i-1] and nlls[i] <= nlls[i+1] and (nlls[i]<nlls[i-1] or nlls[i]<nlls[i+1]):
+            opt = minimize_scalar(lambda u:profile(u)[0],bounds=(grid[i-1],grid[i+1]),method='bounded',options={'xatol':1.e-10})
+            candidates.append(float(opt.x))
+        #endif
+    #endfor
+    candidates.append(float(grid[np.argmin(nlls)]))
+    best = min(candidates,key=lambda u:profile(u)[0]); minimum,d = profile(best)
+    # Resolve numerically indistinguishable endpoint minima as endpoints.
+    for endpoint in (0.,1.):
+        if profile(endpoint)[0] <= minimum+1.e-9:
+            best=endpoint; minimum,d=profile(best); break
+        #endif
+    #endfor
+    def ratio(u): return float(u/(1-u)) if u<1 else None
+    def intervals(level):
+        points = sorted(set(grid.tolist()+candidates+[best]))
+        def delta(u): return 2*(profile(u)[0]-minimum)-level
+        roots=[]
+        for a,b in zip(points[:-1],points[1:]):
+            fa,fb=delta(a),delta(b)
+            if fa==0: roots.append(a)
+            if fa*fb<0: roots.append(brentq(delta,a,b,xtol=1.e-10))
+            if fb==0: roots.append(b)
+        #endfor
+        bounds=sorted(set([0.,1.]+roots)); pieces=[]
+        for a,b in zip(bounds[:-1],bounds[1:]):
+            if delta((a+b)/2)<=0:
+                if pieces and abs(pieces[-1][1]-a)<1.e-10: pieces[-1][1]=b
+                else: pieces.append([a,b])
+            #endif
+        #endfor
+        return [dict(u_low=float(a),u_high=float(b),R_low=ratio(a),R_high=ratio(b),upper_unbounded=bool(b==1.)) for a,b in pieces]
+    #enddef
+    ci68,ci95=intervals(1.),intervals(3.841458820694124)
+    # A flat profile does not identify R; do not report a spurious best value.
+    flat = bool(np.max(nlls)-np.min(nlls)<1.e-8)
+    if flat: status='unidentified'
+    elif best==1.: status='infinite-limit minimum'
+    elif best==0.: status='zero-boundary minimum'
+    else: status='interior minimum'
+    #endif
+    return dict(status=status,u_best=None if flat else float(best),R_best=None if flat else ratio(best),
+                c_ref=float(d),c_T=None if flat or best==1. else float(d/(1-best)),
+                nll=float(minimum),delta_2nll_R0=float(max(0.,2*(profile(0.)[0]-minimum))),
+                delta_2nll_Rinf=float(max(0.,2*(profile(1.)[0]-minimum))),
+                intervals68=ci68,intervals95=ci95,
+                profile=[dict(u=float(u),R=ratio(u),c_ref=profile(u)[1],delta_2nll=float(max(0.,2*(profile(u)[0]-minimum)))) for u in sorted(set(grid.tolist()+[best]))])
+#enddef
+
+
+def fit_lt_bin(periods, root, overrides, bid, fixed_uu, grid_points):
+    arrays=[]; zs=[]; hs=[]; counts={}; energies={}
+    for period in periods:
+        with np.load(root/period/f'bin_{bid:03d}.npz') as file:
+            a,z,h=design(file['signal'],period,overrides)
+        #endwith
+        valid=np.isfinite(a['epsilon'])&(a['epsilon']>=0)&(a['epsilon']<=1)&np.all(np.isfinite(z),axis=1)
+        a,z,h=a[valid],z[valid],h[valid]
+        counts[period]=dict(n=int(len(a)),n_plus=int(np.sum(h==1)),n_minus=int(np.sum(h==-1)))
+        if not len(a): continue
+        key='10p6' if PERIODS[period]>10.5 else str(PERIODS[period]).replace('.','p')
+        energies.setdefault(key,[]).append(a)
+        arrays.append(a); zs.append(z); hs.append(h)
+    #endfor
+    summaries={}
+    for key,parts in energies.items():
+        a=np.concatenate(parts)
+        summaries[key]=dict(n=int(len(a)),means={k:float(np.mean(a[k])) for k in ('x','Q2','minus_tprime','epsilon')},epsilon_quantiles=np.quantile(a['epsilon'],[.05,.5,.95]).tolist())
+    #endfor
+    result=dict(bin=bid,n_signal=sum(c['n'] for c in counts.values()),periods=counts,energies=summaries)
+    if arrays:
+        a=np.concatenate(arrays); z=np.concatenate(zs); h=np.concatenate(hs)
+        result.update(means={k:float(np.mean(a[k])) for k in ('x','Q2','minus_tprime','epsilon')},n_plus=int(np.sum(h==1)),n_minus=int(np.sum(h==-1)))
+    #endif
+    if result['n_signal']<100 or len(summaries)<2 or len(np.unique(h))<2:
+        return result|dict(status='insufficient events or energy coverage')
+    #endif
+    uu=1.+z[:,:2]@np.asarray(fixed_uu)
+    if np.any(uu<=CROSS_SECTION_FLOOR):
+        return result|dict(status='invalid fixed UU denominator')
+    #endif
+    if np.any((a['epsilon']==0)&(z[:,2]!=0)):
+        return result|dict(status='inconsistent epsilon=0 analyzing power')
+    #endif
+    if not np.any(z[:,2]): return result|dict(status='zero analyzing power')
+    return result|profile_lt(a['epsilon'],z[:,2],h,uu,grid_points)
+#enddef
+
+
+def run_lt(args, overrides, fixed_uu):
+    periods=list(dict.fromkeys(args.periods))
+    manifests={p:json.loads((args.selection/p/'selection.json').read_text()) for p in periods}
+    qedges=manifests[periods[0]]['qedges']; n=NBINS*(len(qedges)-1)
+    for p,m in manifests.items():
+        if m.get('xedges')!=XB.tolist() or m.get('tpedges')!=TP.tolist() or m['qedges']!=qedges or len(m['bins'])!=n:
+            raise ValueError(f'{p}: inconsistent selection binning; rerun channel_selection.py')
+        #endif
+    #endfor
+    jobs=[(periods,args.selection,overrides,bid,fixed_uu,args.profile_points) for bid in range(1,n+1)]
+    workers=min(args.workers,n); results={}
+    print(f'Joint L/T: {n} bins with {workers} workers',flush=True)
+    def record(r):
+        results[r['bin']]=r; print('LT',r['bin'],r['status'],r.get('R_best'),flush=True)
+    if workers==1:
+        for job in jobs: record(fit_lt_bin(*job))
+        #endfor
+    else:
+        with ProcessPoolExecutor(max_workers=workers,mp_context=get_context('spawn')) as pool:
+            futures=[pool.submit(fit_lt_bin,*job) for job in jobs]
+            for future in as_completed(futures): record(future.result())
+            #endfor
+        #endwith
+    #endif
+    rows=[results[i] for i in sorted(results)]
+    out=args.output/'raw'; out.mkdir(parents=True,exist_ok=True)
+    write_json(out/'lt_fits.json',dict(qedges=qedges,xedges=XB.tolist(),tpedges=TP.tolist(),periods=periods,fixed_uu=fixed_uu,polarization_overrides=overrides,rgk_default_polarization=.83,model='c_ref/(1-u+u*epsilon); u=R/(1+R); fixed UU ratios relative to total FUU',background_corrected=False,profile_levels_2delta_nll=[1.,3.841458820694124],interval_note='nominal profile intervals; null R_high means no finite upper bound; null R_best means infinite-limit or unidentified, see status',rows=rows))
+    with (out/'lt_fits.csv').open('w') as f:
+        fields=['bin','status','n_signal','n_plus','n_minus','x','Q2','minus_tprime','epsilon','u_best','R_best','c_ref','c_T','delta_2nll_R0','delta_2nll_Rinf','R68_low','R68_high','R68_upper_unbounded','R95_low','R95_high','R95_upper_unbounded']
+        writer=csv.DictWriter(f,fieldnames=fields); writer.writeheader()
+        for r in rows:
+            d={k:r.get(k) for k in fields}; d.update(r.get('means',{}))
+            for level in (68,95):
+                ci=r.get(f'intervals{level}',[])
+                if ci: d.update({f'R{level}_low':ci[0]['R_low'],f'R{level}_high':ci[-1]['R_high'],f'R{level}_upper_unbounded':ci[-1]['upper_unbounded']})
+                #endif
+            #endfor
+            writer.writerow(d)
+        #endfor
+    #endwith
+    ticks=[0.,1/3,1/2,2/3,5/6,1.]; labels=['0','0.5','1','2','5',r'$\infty$']
+    for iq in range(len(qedges)-1):
+        fig,axes=plt.subplots(NX,NT,figsize=(4*NT,2.9*NX),squeeze=False,sharex=True)
+        for j,ax in enumerate(axes.flat):
+            r=rows[iq*NBINS+j]; ix,it=divmod(j,NT)
+            ax.set_title(f'{XB[ix]:.2f}–{XB[ix+1]:.2f}, {TP[it]:.2f}–{TP[it+1]:.2f}',fontsize=10)
+            if 'profile' in r:
+                ax.plot([p['u'] for p in r['profile']],[p['delta_2nll'] for p in r['profile']],color='black')
+                for level in (1.,3.841458820694124): ax.axhline(level,ls='--',color='0.6',lw=.8)
+                #endfor
+                if r['u_best'] is not None: ax.axvline(r['u_best'],color='tab:blue',lw=1)
+                ax.set_ylim(0, max(4.2,min(12.,max(p['delta_2nll'] for p in r['profile'])*1.05)))
+            #endif
+            ax.text(.03,.96,f"N={r['n_signal']:,}\n{r['status']}",transform=ax.transAxes,va='top',fontsize=8)
+            ax.set_xlim(0,1); ax.set_xticks(ticks,labels); ax.tick_params(direction='in',top=True,right=True)
+            if it==0: ax.set_ylabel(r'$2\Delta\mathrm{NLL}$')
+            if ix==NX-1: ax.set_xlabel(r'$\sigma_L/\sigma_T$ (nonlinear axis)')
+        #endfor
+        fig.suptitle(f'Joint event-level L/T | Q² = {qedges[iq]:g}–{qedges[iq+1]:g} GeV² | fixed UU = {fixed_uu}')
+        fig.tight_layout(rect=(0,0,1,.96)); fig.savefig(out/f'lt_profiles_q{iq+1}.pdf'); plt.close(fig)
+    #endfor
+    for path in out.glob('lt_profiles_q*.pdf'):
+        suffix=path.stem.removeprefix('lt_profiles_q')
+        if suffix.isdigit() and int(suffix)>=len(qedges): path.unlink()
+    #endfor
+    print(f'Joint L/T results: {out / "lt_fits.json"}',flush=True)
+#enddef
+
+
 def main():
-    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--selection',type=Path,default=Path('output/channel_selection')); p.add_argument('--output',type=Path,default=Path('output/asymmetries')); p.add_argument('--periods',nargs='+',choices=PERIODS,default=list(PERIODS)); p.add_argument('--combine-energy',action='store_true'); p.add_argument('--sideband',action='store_true'); p.add_argument('--polarization',action='append',default=[],metavar='PERIOD=VALUE'); p.add_argument('--workers',type=int,default=10); p.add_argument('--fixed-uu',nargs=2,type=float,default=[0.,0.],metavar=('COSPHI','COS2PHI')); p.add_argument('--float-uu',action='store_true'); args=p.parse_args(); overrides={}
+    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--selection',type=Path,default=Path('output/channel_selection')); p.add_argument('--output',type=Path,default=Path('output/asymmetries')); p.add_argument('--periods',nargs='+',choices=PERIODS,default=list(PERIODS)); p.add_argument('--combine-energy',action='store_true'); p.add_argument('--individual-periods',action='store_true'); p.add_argument('--lt',action='store_true',help='Joint event-level L/T fit (default)'); p.add_argument('--profile-points',type=int,default=101); p.add_argument('--sideband',action='store_true'); p.add_argument('--polarization',action='append',default=[],metavar='PERIOD=VALUE'); p.add_argument('--workers',type=int,default=10); p.add_argument('--fixed-uu',nargs=2,type=float,default=[0.,0.],metavar=('COSPHI','COS2PHI')); p.add_argument('--float-uu',action='store_true'); args=p.parse_args(); overrides={}
     fixed_uu = None if args.float_uu else tuple(args.fixed_uu)
     if fixed_uu is not None and not all(np.isfinite(v) and PARAMETER_LIMITS[0]<=v<=PARAMETER_LIMITS[1] for v in fixed_uu): p.error('fixed UU values must be finite and within parameter limits')
-    from iminuit import Minuit  # fail before starting workers if dependency is missing
     for item in args.polarization:
         key,value=item.split('=',1); value=float(value)
         if key not in PERIODS or not 0<value<=1: p.error('invalid polarization override')
         overrides[key]=value
     #endfor
+    if not 1 <= args.workers <= 10: p.error('workers must be between 1 and 10')
+    if sum((args.lt,args.combine_energy,args.individual_periods))>1: p.error('choose one fit mode')
+    if not (args.combine_energy or args.individual_periods):
+        if args.sideband or args.float_uu: p.error('joint L/T currently supports fixed UU and uncorrected signal only')
+        if args.profile_points<21: p.error('profile-points must be at least 21')
+        run_lt(args,overrides,fixed_uu)
+        return
+    #endif
+    from iminuit import Minuit  # required only for existing independent fits
     groups={}
     for period in dict.fromkeys(args.periods):
         energy=PERIODS[period]; key=('10p6' if energy>10.5 else str(energy).replace('.','p')) if args.combine_energy else period
