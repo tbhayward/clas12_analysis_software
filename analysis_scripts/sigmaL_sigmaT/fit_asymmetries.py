@@ -19,7 +19,6 @@ import csv
 import json
 from pathlib import Path
 import numpy as np
-from scipy.optimize import minimize, LinearConstraint
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
@@ -35,71 +34,135 @@ def design(a,period,overrides):
     z=np.column_stack((a['DepV']/A*np.cos(phi),a['DepB']/A*np.cos(2*phi),pol*a['DepW']/A*np.sin(phi)))
     return a,z,a['helicity'].astype(float)
 
-def asym(z,p):
-    d=1+z[:,:2]@p[:2]; n=z[:,2]*p[2]
-    safe=np.maximum(d,1e-8); v=n/safe
-    j=np.column_stack((-v*z[:,0]/safe,-v*z[:,1]/safe,z[:,2]/safe))
-    return v,j
+# Match the existing pi+ RGA UU/LU comparison likelihood.
+# Reference: extract_structure_function_ratios.py, _make_rga_uu_lu_nll
+# and _fit_rga_uu_lu; equal helicity charges here give P = factor/(2*UU).
+PARAMETER_LIMITS = (-1.5, 1.5)
+INITIAL = (0.0, 0.0, 0.05)
+CROSS_SECTION_FLOOR = 1.e-10
+PROBABILITY_FLOOR = 1.e-300
+INVALID_NLL = 1.e100
 
-def constraints(epsmin,epsmax,npar):
-    # Ensure the cross section remains positive on a dense azimuth/epsilon grid,
-    # including for a fully polarized beam. Also check actual events after fit.
-    e,phi=np.meshgrid(np.linspace(epsmin,epsmax,13),np.linspace(0,2*np.pi,73))
-    z=np.column_stack((np.sqrt(2*e*(1+e)).ravel()*np.cos(phi).ravel(),e.ravel()*np.cos(2*phi).ravel(),np.sqrt(2*e*(1-e)).ravel()*np.sin(phi).ravel()))
-    zz=z.copy(); zz[:,2]*=-1; z=np.vstack((z,zz))
-    if npar==6:
-        zero=np.zeros_like(z); z=np.vstack((np.column_stack((z,zero)),np.column_stack((zero,z))))
+
+def event_probability(z, h, p):
+    uu = 1.0 + z[:, :2] @ p[:2]
+    factor = uu + h * z[:, 2] * p[2]
+    denominator = 2.0 * uu
+    if (np.any(~np.isfinite(factor)) or np.any(factor <= CROSS_SECTION_FLOOR)
+            or np.any(~np.isfinite(denominator))
+            or np.any(denominator <= CROSS_SECTION_FLOOR)):
+        return None
     #endif
-    return LinearConstraint(z,-.999,np.inf)
+    probability = factor / denominator
+    if (np.any(~np.isfinite(probability)) or np.any(probability <= 0.0)
+            or np.any(probability > 1.0 + 1.e-10)):
+        return None
+    #endif
+    return probability
 
-def fit(data,sideband,correct):
-    # Each tuple carries event design and bin/period-specific fixed contamination.
-    npar=6 if correct else 3
-    all_data=data+(sideband if correct else [])
-    total=sum(len(h) for z,h,f in all_data)
-    if not data or total<100: return dict(status='insufficient events')
-    hsig=np.concatenate([h for z,h,f in data]);
-    if len(hsig)<100: return dict(status='insufficient signal events')
-    if len(np.unique(hsig))<2: return dict(status='missing one helicity state')
-    if correct and sum(len(h) for z,h,f in sideband)<100: return dict(status='insufficient sideband events')
-    def predictions(p):
-        for z,h,f in all_data:
-            a,j=asym(z,p[:3])
-            if correct:
-                b,k=asym(z,p[3:]); a=(1-f)*a+f*b; j=np.column_stack(((1-f)*j,f*k))
+
+def make_nll(data, sideband, correct):
+    all_data = data + (sideband if correct else [])
+    def nll(*pars):
+        p = np.asarray(pars)
+        if not np.all(np.isfinite(p)):
+            return INVALID_NLL
+        #endif
+        total = 0.0
+        for z, h, f in all_data:
+            # Preserve the existing optional fixed-fraction sideband model.
+            if correct and f == 1.0:
+                prob = event_probability(z, h, p[3:])
+            else:
+                prob = event_probability(z, h, p[:3])
+                if correct and f > 0.0:
+                    bg = event_probability(z, h, p[3:])
+                    if prob is None or bg is None:
+                        return INVALID_NLL
+                    #endif
+                    prob = (1.0 - f) * prob + f * bg
+                #endif
             #endif
-            yield a,j,h
+            if prob is None:
+                return INVALID_NLL
+            #endif
+            total -= float(np.sum(np.log(np.maximum(prob, PROBABILITY_FLOOR))))
         #endfor
-    def objective(p):
-        value=0.; grad=np.zeros(npar)
-        for a,j,h in predictions(p):
-            q=1+h*a; safe=np.maximum(q,1e-8)
-            # Smooth linear continuation below floor to guide infeasible trials.
-            value+=np.sum(-np.log(safe)+np.maximum(1e-8-q,0)/1e-8)
-            grad-=j.T@(h/safe)
+        return total
+    return nll
+
+
+def fit(data, sideband, correct):
+    from iminuit import Minuit
+    npar = 6 if correct else 3
+    names = NAMES + ([n + '_background' for n in NAMES] if correct else [])
+    total = sum(len(h) for z, h, f in data + (sideband if correct else []))
+    if not data or total < 100: return dict(status='insufficient events')
+    hsig = np.concatenate([h for z, h, f in data])
+    if len(hsig) < 100: return dict(status='insufficient signal events')
+    if len(np.unique(hsig)) < 2: return dict(status='missing one helicity state')
+    if correct and sum(len(h) for z, h, f in sideband) < 100:
+        return dict(status='insufficient sideband events')
+    #endif
+    nll = make_nll(data, sideband, correct)
+    def run(start, retry=False):
+        m = Minuit(nll, *start, name=names)
+        m.errordef = Minuit.LIKELIHOOD
+        m.print_level = 0
+        m.strategy = 2 if retry else 1
+        m.limits = [PARAMETER_LIMITS] * npar
+        if retry:
+            m.migrad(ncall=20000)
+            if not m.valid:
+                m.simplex(ncall=20000)
+                m.migrad(ncall=20000)
+            #endif
+        else:
+            m.migrad()
+        #endif
+        m.hesse()
+        return m
+    def good(m):
+        return (bool(m.valid) and m.covariance is not None
+                and np.isfinite(m.fval) and m.fval < INVALID_NLL
+                and all(np.isfinite(m.errors[n]) and m.errors[n] > 0 for n in names)
+                and np.all(np.isfinite(np.asarray(m.covariance))))
+    m = run(INITIAL * (2 if correct else 1))
+    attempted = [m]
+    if not good(m):
+        previous = np.array(list(m.values))
+        zero_lu = previous.copy(); zero_lu[2::3] = 0.0
+        only_lu = np.zeros(npar); only_lu[2::3] = previous[2::3]
+        for seed in (np.zeros(npar), zero_lu, only_lu):
+            attempted.append(run(seed, retry=True))
         #endfor
-        return value/total,grad/total
-    # Fit over full physical epsilon range for reproducible common constraint.
-    cons=constraints(0,1,npar)
-    starts=[np.zeros(npar)]
-    for a,b,c in ((.2,-.15,.15),(-.2,.15,.15),(.1,.1,-.15),(-.1,-.1,-.15)):
-        starts.append(np.array([a,b,c]+([0,0,c] if correct else [])))
-    #endfor
-    opts=[minimize(objective,p,jac=True,method='SLSQP',constraints=[cons],bounds=[(-2,2)]*npar,options=dict(maxiter=250,ftol=1e-12)) for p in starts]
-    good=[o for o in opts if o.success and np.min(cons.A@o.x)>=-.99901]
-    if not good: return dict(status='optimizer failed',messages=[str(o.message) for o in opts])
-    opt=min(good,key=lambda o:o.fun); p=opt.x
-    fisher=np.zeros((npar,npar))
-    for a,j,h in predictions(p):
-        if np.any(np.abs(a)>=1): return dict(status='nonphysical event probabilities')
-        fisher+=j.T@(j/np.maximum(1-a*a,1e-12)[:,None])
-    #endfor
-    eig=np.linalg.eigvalsh(fisher); rank=int(np.linalg.matrix_rank(fisher)); cond=float(eig[-1]/eig[0]) if eig[0]>0 else None
-    # Do not silently pseudoinvert an unidentified fit.
-    cov=np.linalg.inv(fisher) if rank==npar and eig[0]>0 and cond<1e12 else None
-    boundary=bool(np.min(cons.A@p)<-.998)
-    status='ok' if cov is not None and not boundary else ('boundary: profile required' if boundary else 'unidentified: profile required')
-    return dict(status=status,parameters=p.tolist(),covariance=cov.tolist() if cov is not None else None,errors=np.sqrt(np.diag(cov)).tolist() if cov is not None else None,fisher_eigenvalues=eig.tolist(),fisher_condition=cond,rank=rank,nll=float(opt.fun*total+total*np.log(2)),start_nll=[float(o.fun*total) for o in good],boundary=boundary,n_signal=len(hsig),n_plus=int(np.sum(hsig==1)),n_minus=int(np.sum(hsig==-1)),n_sideband=sum(len(h) for z,h,f in sideband))
+    #endif
+    valid = [candidate for candidate in attempted if good(candidate)]
+    finite = [candidate for candidate in attempted if np.isfinite(candidate.fval) and candidate.fval < INVALID_NLL]
+    if not finite:
+        return dict(status='optimizer failed')
+    #endif
+    best = min(valid or finite, key=lambda candidate: candidate.fval)
+    p = np.asarray(list(best.values))
+    cov = np.asarray(best.covariance) if good(best) else None
+    eig = np.linalg.eigvalsh(cov) if cov is not None else None
+    condition = float(eig[-1] / eig[0]) if eig is not None and eig[0] > 0 else None
+    warnings = []
+    if best.fmin.has_parameters_at_limit: warnings.append('parameter_at_limit')
+    if not best.fmin.has_accurate_covar: warnings.append('inaccurate_covariance')
+    if not best.fmin.has_posdef_covar: warnings.append('nonpositive_definite_covariance')
+    if condition is not None and condition > 1.e8: warnings.append('weak_parameter_identification')
+    # A limit warning is diagnostic only; do not suppress otherwise valid fits.
+    return dict(status='ok' if good(best) else 'invalid Minuit fit',
+                parameters=p.tolist(), covariance=cov.tolist() if cov is not None else None,
+                errors=[float(best.errors[n]) for n in names] if cov is not None else None,
+                covariance_condition=condition, warnings=warnings,
+                minuit_valid=bool(best.valid), minuit_accurate=bool(best.fmin.has_accurate_covar),
+                edm=float(best.fmin.edm) if np.isfinite(best.fmin.edm) else None,
+                boundary=bool(best.fmin.has_parameters_at_limit), nll=float(best.fval),
+                start_nll=[float(candidate.fval) if np.isfinite(candidate.fval) else None for candidate in attempted],
+                n_signal=len(hsig), n_plus=int(np.sum(hsig==1)), n_minus=int(np.sum(hsig==-1)),
+                n_sideband=sum(len(h) for z,h,f in sideband))
 
 def fit_bin(periods, root, overrides, correction, bid, manifests):
     data=[]; side=[]; arrays=[]; fractions={}; counts={}; missing=False
@@ -128,7 +191,7 @@ def fit_bin(periods, root, overrides, correction, bid, manifests):
 
 def write_group(periods, qedges, rows, overrides, correction, out):
     out.mkdir(parents=True, exist_ok=True)
-    write_json(out/'fits.json',dict(parameter_order=NAMES+([n+'_background' for n in NAMES] if correction else []),qedges=qedges,periods=periods,polarization_overrides=overrides,covariance_method='expected conditional Fisher; local approximation only',rows=rows))
+    write_json(out/'fits.json',dict(parameter_order=NAMES+([n+'_background' for n in NAMES] if correction else []),qedges=qedges,periods=periods,polarization_overrides=overrides,covariance_method='Minuit HESSE; pi+ RGA UU/LU comparison conventions',parameter_limits=list(PARAMETER_LIMITS),likelihood_support='observed event factors and conditional probabilities; no epsilon-phi grid',rows=rows))
     with (out/'fits.csv').open('w') as f:
         fields=['bin','status','n_signal','n_plus','n_minus','x','Q2','minus_tprime','epsilon','epsilon_std']+NAMES+[n+'_err' for n in NAMES]+[f'cov_{i}{j}' for i in range(3) for j in range(3)]
         writer=csv.DictWriter(f,fieldnames=fields); writer.writeheader()
@@ -158,6 +221,7 @@ def write_group(periods, qedges, rows, overrides, correction, out):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__); p.add_argument('--selection',type=Path,default=Path('output/channel_selection')); p.add_argument('--output',type=Path,default=Path('output/asymmetries')); p.add_argument('--periods',nargs='+',choices=PERIODS,default=list(PERIODS)); p.add_argument('--combine-energy',action='store_true'); p.add_argument('--sideband',action='store_true'); p.add_argument('--polarization',action='append',default=[],metavar='PERIOD=VALUE'); p.add_argument('--workers',type=int,default=10); args=p.parse_args(); overrides={}
+    from iminuit import Minuit  # fail before starting workers if dependency is missing
     for item in args.polarization:
         key,value=item.split('=',1); value=float(value)
         if key not in PERIODS or not 0<value<=1: p.error('invalid polarization override')
