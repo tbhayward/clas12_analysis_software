@@ -223,20 +223,17 @@ def write_group(periods, qedges, rows, overrides, correction, out, fixed_uu):
         #endfor
     #endwith
     for iq in range(len(qedges)-1):
-        fig,axes=plt.subplots(3,NX,figsize=(14,8),sharex=True,squeeze=False)
-        for j in range(NX):
-            for k,name in enumerate(NAMES):
-                ax=axes[k,j]; ax.axhline(0,color='0.6',ls='--',lw=.8)
-                rr=[r for r in rows[iq*NBINS+j*NT:iq*NBINS+(j+1)*NT] if r['status']=='ok']
-                if fixed_uu is not None and k < 2:
-                    ax.axhline(fixed_uu[k],color='tab:blue',ls=':'); ax.text(.05,.90,'Fixed (not fitted)',transform=ax.transAxes,fontsize=9)
-                elif rr: ax.errorbar([r['means']['minus_tprime'] for r in rr],[r['parameters'][k] for r in rr],yerr=[r['errors'][k] for r in rr],fmt='o',color='black',ms=4,capsize=2)
-                ax.set_xlim(TP[0],TP[-1]); ax.tick_params(direction='in',top=True,right=True)
-                ax.set_ylim((-1.0, 1.0) if k < 2 else (-0.4, 0.4))
-                if k==0: ax.set_title(f'{XB[j]:.2f} < xB < {XB[j+1]:.2f}')
-                if j==0: ax.set_ylabel([r'$F_{UU}^{\cos\phi}/F_{UU}$',r'$F_{UU}^{\cos 2\phi}/F_{UU}$',r'$F_{LU}^{\sin\phi}/F_{UU}$'][k])
-                if k==2: ax.set_xlabel(r'$-t\prime$ (GeV$^2$)')
-            #endfor
+        fig,axes=plt.subplots(3,1,figsize=(7,9),sharex=True,squeeze=False)
+        for k,name in enumerate(NAMES):
+            ax=axes[k,0]; ax.axhline(0,color='0.6',ls='--',lw=.8)
+            rr=[r for r in rows[iq*NBINS:(iq+1)*NBINS] if r['status']=='ok']
+            if fixed_uu is not None and k < 2:
+                ax.axhline(fixed_uu[k],color='tab:blue',ls=':'); ax.text(.05,.90,'Fixed (not fitted)',transform=ax.transAxes,fontsize=9)
+            elif rr: ax.errorbar([r['means']['x'] for r in rr],[r['parameters'][k] for r in rr],yerr=[r['errors'][k] for r in rr],fmt='o',color='black',ms=4,capsize=2)
+            ax.set_xlim(XB[0],XB[-1]); ax.tick_params(direction='in',top=True,right=True)
+            ax.set_ylim((-1.0,1.0) if k<2 else (-0.4,0.4))
+            ax.set_ylabel([r'$F_{UU}^{\cos\phi}/F_{UU}$',r'$F_{UU}^{\cos 2\phi}/F_{UU}$',r'$F_{LU}^{\sin\phi}/F_{UU}$'][k])
+            if k==2: ax.set_xlabel(r'$x_B$')
         #endfor
         fig.suptitle(f'{out.name} | {qedges[iq]:g}–{qedges[iq+1]:g} GeV² Q² | '+('sideband corrected' if correction else 'uncorrected preliminary')); fig.tight_layout(rect=(0,0,1,.96)); fig.savefig(out/f'ratios_q{iq+1}.pdf'); plt.close(fig)
     #endfor
@@ -248,10 +245,11 @@ def write_group(periods, qedges, rows, overrides, correction, out, fixed_uu):
 
 # Joint L/T mode: compact longitudinal fraction at epsilon=1, u=R/(1+R).
 # d is the LU ratio at epsilon=1 (a normalization parameter, not a BSA).
-def profile_lt(eps, zlu, h, uu, grid_points=101):
+def profile_lt(eps, zlu, h, uu, grid_points=101, strata=None):
     from scipy.optimize import brentq, minimize_scalar
     eps, zlu, h, uu = map(np.asarray, (eps,zlu,h,uu))
     cache = {}
+    groups = [np.arange(len(h))] if strata is None else [np.flatnonzero(strata==j) for j in range(3)]
     def profile(u):
         u = float(u)
         if u in cache: return cache[u]
@@ -262,22 +260,28 @@ def profile_lt(eps, zlu, h, uu, grid_points=101):
             return (np.inf,0.)
         #endif
         k = np.divide(zlu, den*uu, out=np.zeros_like(zlu), where=den>0)
-        v = h*k
-        vmax = float(np.max(np.abs(k)))
-        if vmax == 0:
-            result = (len(h)*np.log(2.),0.)
-        else:
-            # Require both helicity probabilities to be positive at each event.
-            # No hypothetical epsilon/phi grid and no arbitrary bound on R.
-            lim = (1.-1.e-12)/vmax
-            def score(d): return float(np.sum(v/(1+d*v)))
-            sl, sr = score(-lim), score(lim)
-            if sl <= 0: d = -lim
-            elif sr >= 0: d = lim
-            else: d = brentq(score,-lim,lim,xtol=1.e-12)
+        nll=0.; normalizations=[]
+        for idx in groups:
+            if not len(idx):
+                normalizations.append(None); continue
             #endif
-            result = (float(len(h)*np.log(2.)-np.sum(np.log1p(d*v))),float(d))
-        #endif
+            v=h[idx]*k[idx]
+            vmax=float(np.max(np.abs(k[idx])))
+            if vmax==0:
+                d=0.
+            else:
+                lim=(1.-1.e-12)/vmax
+                def score(d): return float(np.sum(v/(1+d*v)))
+                sl,sr=score(-lim),score(lim)
+                if sl<=0: d=-lim
+                elif sr>=0: d=lim
+                else: d=brentq(score,-lim,lim,xtol=1.e-12)
+                #endif
+            #endif
+            nll+=float(len(idx)*np.log(2.)-np.sum(np.log1p(d*v)))
+            normalizations.append(float(d))
+        #endfor
+        result=(nll,normalizations[0] if strata is None else normalizations)
         cache[u] = result
         return result
     #enddef
@@ -331,7 +335,7 @@ def profile_lt(eps, zlu, h, uu, grid_points=101):
     else: status='interior minimum'
     #endif
     return dict(status=status,u_best=None if flat else float(best),R_best=None if flat else ratio(best),
-                c_ref=float(d),c_T=None if flat or best==1. else float(d/(1-best)),
+                c_ref=d,c_T=None if flat or best==1. else (float(d/(1-best)) if strata is None else [None if v is None else float(v/(1-best)) for v in d]),
                 nll=float(minimum),delta_2nll_R0=float(max(0.,2*(profile(0.)[0]-minimum))),
                 delta_2nll_Rinf=float(max(0.,2*(profile(1.)[0]-minimum))),
                 intervals68=ci68,intervals95=ci95,
@@ -374,7 +378,13 @@ def fit_lt_bin(periods, root, overrides, bid, fixed_uu, grid_points):
         return result|dict(status='inconsistent epsilon=0 analyzing power')
     #endif
     if not np.any(z[:,2]): return result|dict(status='zero analyzing power')
-    return result|profile_lt(a['epsilon'],z[:,2],h,uu,grid_points)
+    # Retain all tprime values; these strata partition the normalization only.
+    strata=np.searchsorted([.25,.65],a['minus_tprime'],side='right')
+    result['tprime_stratum_counts']=np.bincount(strata,minlength=3).tolist()
+    result['tprime_quantiles']=np.quantile(a['minus_tprime'],[0,.05,.5,.95,1]).tolist()
+    shared=profile_lt(a['epsilon'],z[:,2],h,uu,grid_points,strata)
+    pooled=profile_lt(a['epsilon'],z[:,2],h,uu,grid_points)
+    return result|shared|dict(pooled=pooled,delta_2nll_pooled_vs_shared=max(0.,2*(pooled['nll']-shared['nll'])))
 #enddef
 
 
@@ -404,15 +414,17 @@ def run_lt(args, overrides, fixed_uu):
     #endif
     rows=[results[i] for i in sorted(results)]
     out=args.output/'raw'; out.mkdir(parents=True,exist_ok=True)
-    write_json(out/'lt_fits.json',dict(qedges=qedges,xedges=XB.tolist(),tpedges=TP.tolist(),periods=periods,fixed_uu=fixed_uu,polarization_overrides=overrides,rgk_default_polarization=.83,model='c_ref/(1-u+u*epsilon); u=R/(1+R); fixed UU ratios relative to total FUU',background_corrected=False,profile_levels_2delta_nll=[1.,3.841458820694124],interval_note='nominal profile intervals; null R_high means no finite upper bound; null R_best means infinite-limit or unidentified, see status',rows=rows))
+    write_json(out/'lt_fits.json',dict(qedges=qedges,xedges=XB.tolist(),tpedges=TP.tolist(),periods=periods,fixed_uu=fixed_uu,polarization_overrides=overrides,rgk_default_polarization=.83,model='common R; three independent LU normalizations in unrestricted tprime strata; pooled one-normalization comparison',tprime_strata=[None,.25,.65,None],tprime_selection='all finite reconstructed values',background_corrected=False,profile_levels_2delta_nll=[1.,3.841458820694124],interval_note='nominal profile intervals; null R_high means no finite upper bound; null R_best means infinite-limit or unidentified, see status',rows=rows))
     with (out/'lt_fits.csv').open('w') as f:
-        fields=['bin','status','n_signal','n_plus','n_minus','x','Q2','minus_tprime','epsilon','u_best','R_best','c_ref','c_T','delta_2nll_R0','delta_2nll_Rinf','R68_low','R68_high','R68_upper_unbounded','R95_low','R95_high','R95_upper_unbounded']
+        fields=['bin','status','n_signal','n_plus','n_minus','x','Q2','minus_tprime','epsilon','u_best','R_best','c_ref','c_T','delta_2nll_R0','delta_2nll_Rinf','R68_low','R68_high','R68_upper_unbounded','R95_low','R95_high','R95_upper_unbounded','pooled_R_best','pooled_status','pooled_R68_low','pooled_R68_high','pooled_R68_upper_unbounded','pooled_R95_low','pooled_R95_high','pooled_R95_upper_unbounded','delta_2nll_pooled_vs_shared']
         writer=csv.DictWriter(f,fieldnames=fields); writer.writeheader()
         for r in rows:
-            d={k:r.get(k) for k in fields}; d.update(r.get('means',{}))
+            d={k:r.get(k) for k in fields}; d.update(r.get('means',{})); d.update(pooled_R_best=r.get('pooled',{}).get('R_best'),pooled_status=r.get('pooled',{}).get('status'))
             for level in (68,95):
                 ci=r.get(f'intervals{level}',[])
                 if ci: d.update({f'R{level}_low':ci[0]['R_low'],f'R{level}_high':ci[-1]['R_high'],f'R{level}_upper_unbounded':ci[-1]['upper_unbounded']})
+                pooled_ci=r.get('pooled',{}).get(f'intervals{level}',[])
+                if pooled_ci: d.update({f'pooled_R{level}_low':pooled_ci[0]['R_low'],f'pooled_R{level}_high':pooled_ci[-1]['R_high'],f'pooled_R{level}_upper_unbounded':pooled_ci[-1]['upper_unbounded']})
                 #endif
             #endfor
             writer.writerow(d)
@@ -420,21 +432,23 @@ def run_lt(args, overrides, fixed_uu):
     #endwith
     ticks=[0.,1/3,1/2,2/3,5/6,1.]; labels=['0','0.5','1','2','5',r'$\infty$']
     for iq in range(len(qedges)-1):
-        fig,axes=plt.subplots(NX,NT,figsize=(4*NT,2.9*NX),squeeze=False,sharex=True)
+        fig,axes=plt.subplots(2,3,figsize=(13,7),squeeze=False,sharex=True) if NX==6 else plt.subplots(NX,NT,figsize=(5,2.9*NX),squeeze=False,sharex=True)
         for j,ax in enumerate(axes.flat):
             r=rows[iq*NBINS+j]; ix,it=divmod(j,NT)
-            ax.set_title(f'{XB[ix]:.2f}–{XB[ix+1]:.2f}, {TP[it]:.2f}–{TP[it+1]:.2f}',fontsize=10)
+            ax.set_title(f'{XB[ix]:.2f}–{XB[ix+1]:.2f}, all −t′',fontsize=10)
             if 'profile' in r:
-                ax.plot([p['u'] for p in r['profile']],[p['delta_2nll'] for p in r['profile']],color='black')
+                ax.plot([p['u'] for p in r['profile']],[p['delta_2nll'] for p in r['profile']],color='black',label='Shared R, 3 LU norms')
+                ax.plot([p['u'] for p in r['pooled']['profile']],[p['delta_2nll'] for p in r['pooled']['profile']],color='tab:orange',ls='--',label='Pooled, 1 LU norm')
+                ax.legend(fontsize=7,loc='lower right')
                 for level in (1.,3.841458820694124): ax.axhline(level,ls='--',color='0.6',lw=.8)
                 #endfor
                 if r['u_best'] is not None: ax.axvline(r['u_best'],color='tab:blue',lw=1)
-                ax.set_ylim(0, max(4.2,min(12.,max(p['delta_2nll'] for p in r['profile'])*1.05)))
+                ax.set_ylim(0, max(4.2,min(12.,max(p['delta_2nll'] for p in r['profile']+r['pooled']['profile'])*1.05)))
             #endif
             ax.text(.03,.96,f"N={r['n_signal']:,}\n{r['status']}",transform=ax.transAxes,va='top',fontsize=8)
             ax.set_xlim(0,1); ax.set_xticks(ticks,labels); ax.tick_params(direction='in',top=True,right=True)
             if it==0: ax.set_ylabel(r'$2\Delta\mathrm{NLL}$')
-            if ix==NX-1: ax.set_xlabel(r'$\sigma_L/\sigma_T$ (nonlinear axis)')
+            if j>=len(axes.flat)-axes.shape[1]: ax.set_xlabel(r'$\sigma_L/\sigma_T$ (nonlinear axis)')
         #endfor
         fig.suptitle(f'Joint event-level L/T | Q² = {qedges[iq]:g}–{qedges[iq+1]:g} GeV² | fixed UU = {fixed_uu}')
         fig.tight_layout(rect=(0,0,1,.96)); fig.savefig(out/f'lt_profiles_q{iq+1}.pdf'); plt.close(fig)
@@ -442,6 +456,24 @@ def run_lt(args, overrides, fixed_uu):
     for path in out.glob('lt_profiles_q*.pdf'):
         suffix=path.stem.removeprefix('lt_profiles_q')
         if suffix.isdigit() and int(suffix)>=len(qedges): path.unlink()
+    #endfor
+    # Old independent-energy products are reproducible and incompatible with this binning.
+    # Restrict deletion to known generated filenames in known analysis directories.
+    import re
+    old_groups=set(PERIODS)|{'10p6','10p2','8p477','6p395'}
+    for mode in ('raw','sideband'):
+        base=args.output/mode
+        if base.is_symlink(): continue
+        for key in old_groups:
+            folder=base/key
+            if not folder.is_dir() or folder.is_symlink(): continue
+            for path in folder.iterdir():
+                if path.is_file() and (path.name in ('fits.json','fits.csv') or re.fullmatch(r'ratios_q[0-9]+\.pdf',path.name)): path.unlink()
+            #endfor
+            if not any(folder.iterdir()): folder.rmdir()
+        #endfor
+        (base/'overlap.json').unlink(missing_ok=True)
+        if base.is_dir() and not any(base.iterdir()): base.rmdir()
     #endfor
     print(f'Joint L/T results: {out / "lt_fits.json"}',flush=True)
 #enddef
