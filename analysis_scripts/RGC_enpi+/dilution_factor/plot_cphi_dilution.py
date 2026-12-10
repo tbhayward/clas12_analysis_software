@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Render the Fa22 CPHI workshop plots from an existing nominal dilution run.
 
-Use the production CSV for Method 1, kinematic edges and the neutron window.
+Use the production CSV for Method 1 and its kinematic edges.
 Use production metadata for the five corrected ROOT inputs, branch names
 and the run-info CSV. Sum the helicity charges once per run represented in
-each target's finite ROOT sample. Verify the bin selection against the
-production counts CSV.
+each target's ROOT sample with finite missing mass squared.
 """
 
 from __future__ import annotations
@@ -23,7 +22,6 @@ import numpy as np
 
 
 PERIOD = "fa22"
-BIN = 8
 DEFAULT_RUN = Path(__file__).resolve().parent / "output/dilution_factor_determination"
 TARGET_STYLES = {
     "NH3": (r"$\mathrm{NH}_3$", "#171717", "-", 2.2),
@@ -116,56 +114,38 @@ def plot_dilution(rows, path):
     ax.set(xlim=(0.0, 1.2), ylim=(0.3, 0.5))
     ax.xaxis.set_major_locator(MultipleLocator(0.2))
     ax.yaxis.set_major_locator(MultipleLocator(0.05))
-    ax.legend(loc="upper center", ncols=4, frameon=False, columnspacing=1.2,
-              handletextpad=0.35, fontsize=15)
+    ax.legend(loc="upper center", bbox_to_anchor=(0.49, 1.0), ncols=4,
+              frameon=False, columnspacing=0.9,
+              handletextpad=0.35, fontsize=14)
     ax.text(0.5, -0.16, "Statistical errors, Fall 2022 dataset",
             transform=ax.transAxes, ha="center", va="top", fontsize=13)
     save(fig, path)
 
 
-def histogram(source, tree_name, branches, edges, row, signal):
+def histogram(source, tree_name, branches, edges):
     import uproot
 
-    xlo, xhi = xb_limits(row)
-    tlo, thi = tprime_limits(row)
-    x_branch, t_branch, mass_branch = (branches[key] for key in ("xB", "tprime", "Mx2"))
+    mass_branch, run_branch = branches["Mx2"], branches["runnum"]
     counts = np.zeros(edges.size - 1, dtype=np.int64)
-    run_branch = branches["runnum"]
     runs = set()
-    checks = {"total_kinematic_count": 0, "count_nominal": 0}
     with uproot.open(source) as root:
         for batch in root[tree_name].iterate(
-            [x_branch, t_branch, mass_branch, run_branch], step_size="64 MB", library="np",
+            [mass_branch, run_branch], step_size="64 MB", library="np",
         ):
-            # Match production precision before comparing to bin boundaries.
-            x = np.asarray(batch[x_branch], dtype=np.float64)
-            t = -np.asarray(batch[t_branch], dtype=np.float64)
             mx2 = np.asarray(batch[mass_branch], dtype=np.float64)
-            finite = np.isfinite(x) & np.isfinite(t) & np.isfinite(mx2)
+            finite = np.isfinite(mx2)
             runs.update(np.unique(np.asarray(batch[run_branch], dtype=np.int64)[finite]))
-            mask = finite & (x >= xlo) & (x < xhi) & (t >= tlo) & (t < thi)
-            values = mx2[mask]
-            counts += np.histogram(values, edges)[0]
-            checks["total_kinematic_count"] += values.size
-            checks["count_nominal"] += np.count_nonzero(
-                (values >= signal[0]) & (values < signal[1])
-            )
-    return counts, checks, runs
+            counts += np.histogram(mx2[finite], edges)[0]
+    return counts, runs
 
 
-def plot_missing_mass(production, row, path, root_dir, run_info_csv=None):
+def plot_missing_mass(production, path, root_dir, run_info_csv=None):
     from determine_dilution_factor import parse_run_info_csv
 
     config = json.loads((production / "metadata/configuration.json").read_text())
     charge_path = run_info_csv or Path(config["run_info_csv"])
     run_charges = parse_run_info_csv(charge_path)
     sources = config["root_inputs"][PERIOD]
-    signal = float(row["mx2_min_gev2"]), float(row["mx2_max_gev2"])
-    count_rows = {
-        r["target"]: r for r in read_csv(production / "tables/target_counts_all_selections.csv")
-        if r["period"] == PERIOD and int(r["bin_number"]) == BIN
-    }
-
     edges = np.linspace(0.4, 1.2, 65)
     spectra = {}
     for target in TARGET_STYLES:
@@ -175,15 +155,7 @@ def plot_missing_mass(production, row, path, root_dir, run_info_csv=None):
             source = root_dir / source.name
         if not source.is_file():
             raise FileNotFoundError(f"Fa22 {target} ROOT input: {source}")
-        counts, checks, runs = histogram(
-            source, config["tree_name"], record["branches"], edges, row, signal,
-        )
-        for field, observed in checks.items():
-            expected = int(count_rows[target][field])
-            if observed != expected:
-                raise ValueError(
-                    f"Bin {BIN}, {target}: ROOT {field}={observed}, production={expected}."
-                )
+        counts, runs = histogram(source, config["tree_name"], record["branches"], edges)
         charges = run_charges[PERIOD, target]
         invalid_runs = sorted(run for run in runs if charges.get(run, 0.0) <= 0.0)
         if invalid_runs:
@@ -197,23 +169,16 @@ def plot_missing_mass(production, row, path, root_dir, run_info_csv=None):
         r"Charge-normalized yield per bin",
         r"Missing mass squared $M_X^2(e'\pi^+)$ (GeV$^2$)",
     )
-    ax.axvspan(*signal, color="#D55E00", alpha=0.105, lw=0)
     for target, (label, color, linestyle, width) in TARGET_STYLES.items():
         ax.stairs(spectra[target], edges, baseline=None, label=label, color=color, linestyle=linestyle,
                   linewidth=width, zorder=3 if target == "NH3" else 4)
-    ax.text(np.mean(signal), 0.80, "Neutron window", transform=ax.get_xaxis_transform(),
-            ha="center", va="center", color="#a3420b", fontsize=14)
     ax.set_xlim(edges[0], edges[-1])
     ax.set_ylim(0, 1.42 * max(np.max(spectrum) for spectrum in spectra.values()))
     ax.xaxis.set_major_locator(MultipleLocator(0.2))
     ax.legend(loc="upper center", ncols=5, frameon=False, columnspacing=1.35,
               handletextpad=0.45, fontsize=15)
-    ax.text(
-        0.5, -0.16,
-        (r"$%.2f\leq x_B<%.2f$,  $%.2f\leq -t'<%.2f$ GeV$^2$"
-         % (*xb_limits(row), *tprime_limits(row))),
-        transform=ax.transAxes, ha="center", va="top", fontsize=13,
-    )
+    ax.text(0.5, -0.16, "Fall 2022 dataset", transform=ax.transAxes,
+            ha="center", va="top", fontsize=13)
     save(fig, path)
 
 
@@ -241,11 +206,10 @@ def main():
     production = args.run_dir / "production"
     output = args.output_dir or args.run_dir / "analysis/plots/cphi2026"
     try:
-        rows = nominal_rows(production)
         if args.plot in ("both", "dilution"):
-            plot_dilution(rows, output / "fa22_dilution_vs_tprime.png")
+            plot_dilution(nominal_rows(production), output / "fa22_dilution_vs_tprime.png")
         if args.plot in ("both", "missing-mass"):
-            plot_missing_mass(production, rows[BIN - 1], output / "fa22_missing_mass_bin08.png",
+            plot_missing_mass(production, output / "fa22_missing_mass_integrated.png",
                               args.root_dir, args.run_info_csv)
     except (OSError, ImportError, KeyError, RuntimeError, ValueError) as error:
         parser.exit(1, f"Could not render Fa22 plots: {error}\n")
