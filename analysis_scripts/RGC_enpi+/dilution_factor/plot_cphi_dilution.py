@@ -2,9 +2,10 @@
 """Render the Fa22 CPHI workshop plots from an existing nominal dilution run.
 
 Use the production CSV for Method 1, kinematic edges and the neutron window.
-Use production metadata for the five corrected ROOT inputs, branch names,
-relative charges and the carbon control window. Verify the ROOT selection
-against the production counts CSV. No dilution fit or bootstrap is rerun.
+Use production metadata for the five corrected ROOT inputs, branch names
+and the run-info CSV. Sum the helicity charges once per run represented in
+each target's finite ROOT sample. Verify the bin selection against the
+production counts CSV.
 """
 
 from __future__ import annotations
@@ -63,11 +64,10 @@ def tprime_limits(row):
     return float(row["minus_tprime_min_gev2"]), float(row["minus_tprime_max_gev2"])
 
 
-def figure(ylabel, xlabel, subtitle):
+def figure(ylabel, xlabel):
     fig, ax = plt.subplots(figsize=(9.6, 5.6))
     fig.subplots_adjust(left=0.12, right=0.975, bottom=0.19, top=0.885)
-    fig.text(0.12, 0.925, r"CLAS12  $ep\to e'n\pi^+$   |   Fall 2022", fontsize=19)
-    fig.text(0.975, 0.925, subtitle, ha="right", fontsize=16)
+    fig.text(0.12, 0.925, r"CLAS12  $ep\to e'(n)\pi^+$", fontsize=19)
     ax.set(xlabel=xlabel, ylabel=ylabel)
     ax.tick_params(which="both", direction="in", top=True, right=True)
     ax.tick_params(which="major", length=6)
@@ -76,7 +76,7 @@ def figure(ylabel, xlabel, subtitle):
     ax.yaxis.set_minor_locator(AutoMinorLocator(2))
     ax.text(
         0.50, 0.48, "PRELIMINARY", transform=ax.transAxes, ha="center", va="center",
-        rotation=19, fontsize=52, color="#a31528", fontweight="bold", alpha=0.13,
+        rotation=19, fontsize=64, color="0.40", fontweight="bold", alpha=0.16,
         zorder=1.5,
     )
     return fig, ax
@@ -90,16 +90,11 @@ def save(fig, path):
 
 
 def plot_dilution(rows, path):
-    fig, ax = figure(r"Dilution factor $D_f$", r"$-t'$ (GeV$^2$)", "Five-target method")
+    fig, ax = figure(r"Dilution factor $D_f$", r"$-t'$ (GeV$^2$)")
     groups = sorted({xb_limits(row) for row in rows})
     intervals = sorted({tprime_limits(row) for row in rows})
     if len(groups) != 4 or len(intervals) != 6:
         raise ValueError("Expected four xB and six common -t' intervals.")
-    lower, upper = [], []
-    scale = np.array([float(row["recommended_dilution_model_scale_percent"]) for row in rows])
-    if not np.isfinite(scale).all() or not np.allclose(scale, scale[0]):
-        raise ValueError("Expected one common finite dilution scale uncertainty.")
-
     for (xlo, xhi), (color, marker, offset) in zip(groups, SERIES_STYLES):
         group = sorted(
             (row for row in rows if xb_limits(row) == (xlo, xhi)),
@@ -112,72 +107,65 @@ def plot_dilution(rows, path):
         stat = np.array([float(row["recommended_stat_uncertainty"]) for row in group])
         if not np.all(np.isfinite(values) & np.isfinite(stat) & (stat >= 0)):
             raise ValueError(f"Invalid dilution value or statistical error in xB [{xlo}, {xhi}).")
-        lower.extend(values - stat)
-        upper.extend(values + stat)
         ax.errorbar(
             centers + offset, values, yerr=stat, fmt=marker, color=color,
             ms=7, elinewidth=1.35, capsize=3, capthick=1.2, zorder=3,
             label=r"$%.2f\leq x_B<%.2f$" % (xlo, xhi),
         )
 
-    ax.set_xticks(np.mean(intervals, axis=1), [f"{np.mean(pair):.2f}" for pair in intervals])
-    ax.set_xlim(intervals[0][0], intervals[-1][1])
-    data_span = max(max(upper) - min(lower), 0.05)
-    ax.set_ylim(min(lower) - 0.12 * data_span, max(upper) + 0.52 * data_span)
-    ax.yaxis.set_major_locator(MultipleLocator(0.04))
+    ax.set(xlim=(0.0, 1.2), ylim=(0.3, 0.5))
+    ax.xaxis.set_major_locator(MultipleLocator(0.2))
+    ax.yaxis.set_major_locator(MultipleLocator(0.05))
     ax.legend(loc="upper center", ncols=4, frameon=False, columnspacing=1.2,
               handletextpad=0.35, fontsize=15)
-    fig.text(
-        0.12, 0.042,
-        f"Statistical bars   |   {scale[0]:g}% correlated scale uncertainty   |   "
-        r"Markers offset about the $-t'$ bin centers",
-        fontsize=13,
-    )
+    fig.text(0.12, 0.042, "Statistical errors, Fall 2022 dataset", fontsize=13)
     save(fig, path)
 
 
-def histogram(source, tree_name, branches, edges, row, control, signal):
+def histogram(source, tree_name, branches, edges, row, signal):
     import uproot
 
     xlo, xhi = xb_limits(row)
     tlo, thi = tprime_limits(row)
     x_branch, t_branch, mass_branch = (branches[key] for key in ("xB", "tprime", "Mx2"))
     counts = np.zeros(edges.size - 1, dtype=np.int64)
-    checks = {"total_kinematic_count": 0, "count_control": 0, "count_nominal": 0}
+    run_branch = branches["runnum"]
+    runs = set()
+    checks = {"total_kinematic_count": 0, "count_nominal": 0}
     with uproot.open(source) as root:
         for batch in root[tree_name].iterate(
-            [x_branch, t_branch, mass_branch], step_size="64 MB", library="np",
+            [x_branch, t_branch, mass_branch, run_branch], step_size="64 MB", library="np",
         ):
             # Match production precision before comparing to bin boundaries.
             x = np.asarray(batch[x_branch], dtype=np.float64)
             t = -np.asarray(batch[t_branch], dtype=np.float64)
             mx2 = np.asarray(batch[mass_branch], dtype=np.float64)
-            mask = (x >= xlo) & (x < xhi) & (t >= tlo) & (t < thi) & np.isfinite(mx2)
+            finite = np.isfinite(x) & np.isfinite(t) & np.isfinite(mx2)
+            runs.update(np.unique(np.asarray(batch[run_branch], dtype=np.int64)[finite]))
+            mask = finite & (x >= xlo) & (x < xhi) & (t >= tlo) & (t < thi)
             values = mx2[mask]
             counts += np.histogram(values, edges)[0]
             checks["total_kinematic_count"] += values.size
-            checks["count_control"] += np.count_nonzero(
-                (values >= control[0]) & (values < control[1])
-            )
             checks["count_nominal"] += np.count_nonzero(
                 (values >= signal[0]) & (values < signal[1])
             )
-    return counts, checks
+    return counts, checks, runs
 
 
-def plot_missing_mass(production, row, path, root_dir):
+def plot_missing_mass(production, row, path, root_dir, run_info_csv=None):
+    from determine_dilution_factor import parse_run_info_csv
+
     config = json.loads((production / "metadata/configuration.json").read_text())
-    fractions = config["charge_fractions"][PERIOD]
+    charge_path = run_info_csv or Path(config["run_info_csv"])
+    run_charges = parse_run_info_csv(charge_path)
     sources = config["root_inputs"][PERIOD]
-    control = config["control_region_gev2"]
     signal = float(row["mx2_min_gev2"]), float(row["mx2_max_gev2"])
     count_rows = {
         r["target"]: r for r in read_csv(production / "tables/target_counts_all_selections.csv")
         if r["period"] == PERIOD and int(r["bin_number"]) == BIN
     }
 
-    # Q_target / Q_total is the same relative charge used by Method 1.
-    edges = np.linspace(-0.4, 2.0, 97)
+    edges = np.linspace(0.4, 1.2, 33)
     spectra = {}
     for target in TARGET_STYLES:
         record = sources[target]
@@ -186,45 +174,43 @@ def plot_missing_mass(production, row, path, root_dir):
             source = root_dir / source.name
         if not source.is_file():
             raise FileNotFoundError(f"Fa22 {target} ROOT input: {source}")
-        counts, checks = histogram(source, config["tree_name"], record["branches"],
-                                   edges, row, control, signal)
+        counts, checks, runs = histogram(
+            source, config["tree_name"], record["branches"], edges, row, signal,
+        )
         for field, observed in checks.items():
             expected = int(count_rows[target][field])
             if observed != expected:
                 raise ValueError(
                     f"Bin {BIN}, {target}: ROOT {field}={observed}, production={expected}."
                 )
-        fraction = float(fractions[target])
-        if not np.isfinite(fraction) or fraction <= 0:
-            raise ValueError(f"Invalid production charge fraction for Fa22 {target}.")
-        spectra[target] = counts / fraction / 1000.0
+        charges = run_charges[PERIOD, target]
+        invalid_runs = sorted(run for run in runs if charges.get(run, 0.0) <= 0.0)
+        if invalid_runs:
+            raise ValueError(f"Missing or nonpositive Fa22 {target} charge for runs {invalid_runs}.")
+        charge = sum(charges[run] for run in sorted(runs))
+        if not np.isfinite(charge) or charge <= 0:
+            raise ValueError(f"Invalid accumulated charge for Fa22 {target}.")
+        spectra[target] = counts / charge
 
     fig, ax = figure(
-        r"Charge-normalized yield ($10^3$ / bin)",
+        r"Charge-normalized yield per bin",
         r"Missing mass squared $M_X^2(e'\pi^+)$ (GeV$^2$)",
-        f"Kinematic bin {BIN}",
     )
-    ax.axvspan(*control, color="#0072B2", alpha=0.085, lw=0)
     ax.axvspan(*signal, color="#D55E00", alpha=0.105, lw=0)
     for target, (label, color, linestyle, width) in TARGET_STYLES.items():
-        ax.stairs(spectra[target], edges, label=label, color=color, linestyle=linestyle,
+        ax.stairs(spectra[target], edges, baseline=None, label=label, color=color, linestyle=linestyle,
                   linewidth=width, zorder=3 if target == "NH3" else 4)
-    for window, label, color in (
-        (control, "Carbon control", "#005888"),
-        (signal, "Neutron window", "#a3420b"),
-    ):
-        ax.text(np.mean(window), 0.80, label, transform=ax.get_xaxis_transform(),
-                ha="center", va="center", color=color, fontsize=14)
+    ax.text(np.mean(signal), 0.80, "Neutron window", transform=ax.get_xaxis_transform(),
+            ha="center", va="center", color="#a3420b", fontsize=14)
     ax.set_xlim(edges[0], edges[-1])
     ax.set_ylim(0, 1.42 * max(np.max(spectrum) for spectrum in spectra.values()))
-    ax.xaxis.set_major_locator(MultipleLocator(0.4))
+    ax.xaxis.set_major_locator(MultipleLocator(0.2))
     ax.legend(loc="upper center", ncols=5, frameon=False, columnspacing=1.35,
               handletextpad=0.45, fontsize=15)
     fig.text(
         0.12, 0.042,
         (r"$%.2f\leq x_B<%.2f$,  $%.2f\leq -t'<%.2f$ GeV$^2$"
-         % (*xb_limits(row), *tprime_limits(row)))
-        + r"   |   0.025 GeV$^2$ bins   |   Normalized by $Q_{\mathrm{target}}/Q_{\mathrm{total}}$",
+         % (*xb_limits(row), *tprime_limits(row))),
         fontsize=13,
     )
     save(fig, path)
@@ -237,6 +223,8 @@ def main():
     parser.add_argument("--output-dir", type=Path, help="Default: RUN_DIR/analysis/plots/cphi2026.")
     parser.add_argument("--root-dir", type=Path,
                         help="Relocated ROOT directory with the original filenames.")
+    parser.add_argument("--run-info-csv", type=Path,
+                        help="Override the run-info CSV path recorded in production metadata.")
     parser.add_argument("--plot", choices=("both", "dilution", "missing-mass"), default="both")
     args = parser.parse_args()
 
@@ -257,8 +245,8 @@ def main():
             plot_dilution(rows, output / "fa22_dilution_vs_tprime.png")
         if args.plot in ("both", "missing-mass"):
             plot_missing_mass(production, rows[BIN - 1], output / "fa22_missing_mass_bin08.png",
-                              args.root_dir)
-    except (OSError, ImportError, KeyError, ValueError) as error:
+                              args.root_dir, args.run_info_csv)
+    except (OSError, ImportError, KeyError, RuntimeError, ValueError) as error:
         parser.exit(1, f"Could not render Fa22 plots: {error}\n")
 
 
