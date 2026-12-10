@@ -4,7 +4,8 @@
 Use the production CSV for Method 1 and its kinematic edges.
 Use production metadata for the five corrected ROOT inputs, branch names
 and the run-info CSV. Sum the helicity charges once per run represented in
-each target's ROOT sample with finite missing mass squared.
+each target's ROOT sample with finite missing mass squared. Each plot is
+written as a 300 dpi PNG and a vector PDF.
 """
 
 from __future__ import annotations
@@ -82,9 +83,12 @@ def figure(ylabel, xlabel):
 
 def save(fig, path):
     path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=300, facecolor="white")
-    plt.close(fig)
-    print(f"Wrote {path}")
+    try:
+        for destination in (path, path.with_suffix(".pdf")):
+            fig.savefig(destination, dpi=300, facecolor="white")
+            print(f"Wrote {destination}")
+    finally:
+        plt.close(fig)
 
 
 def plot_dilution(rows, path):
@@ -197,6 +201,7 @@ def main():
     plt.rcParams.update({
         "font.family": "STIXGeneral",
         "mathtext.fontset": "stix",
+        "pdf.fonttype": 42,
         "font.size": 16,
         "axes.labelsize": 22,
         "axes.linewidth": 1.0,
