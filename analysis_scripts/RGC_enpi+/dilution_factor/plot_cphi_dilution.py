@@ -65,9 +65,9 @@ def tprime_limits(row):
 
 
 def figure(ylabel, xlabel):
-    fig, ax = plt.subplots(figsize=(9.6, 5.6))
+    fig, ax = plt.subplots(figsize=(9.6, 7.2))
     fig.subplots_adjust(left=0.12, right=0.975, bottom=0.19, top=0.885)
-    fig.text(0.12, 0.925, r"CLAS12  $ep\to e'(n)\pi^+$", fontsize=19)
+    ax.set_title(r"CLAS12  $ep\to e'(n)\pi^+$", fontsize=19, pad=13)
     ax.set(xlabel=xlabel, ylabel=ylabel)
     ax.tick_params(which="both", direction="in", top=True, right=True)
     ax.tick_params(which="major", length=6)
@@ -118,7 +118,8 @@ def plot_dilution(rows, path):
     ax.yaxis.set_major_locator(MultipleLocator(0.05))
     ax.legend(loc="upper center", ncols=4, frameon=False, columnspacing=1.2,
               handletextpad=0.35, fontsize=15)
-    fig.text(0.12, 0.042, "Statistical errors, Fall 2022 dataset", fontsize=13)
+    ax.text(0.5, -0.16, "Statistical errors, Fall 2022 dataset",
+            transform=ax.transAxes, ha="center", va="top", fontsize=13)
     save(fig, path)
 
 
@@ -165,7 +166,7 @@ def plot_missing_mass(production, row, path, root_dir, run_info_csv=None):
         if r["period"] == PERIOD and int(r["bin_number"]) == BIN
     }
 
-    edges = np.linspace(0.4, 1.2, 33)
+    edges = np.linspace(0.4, 1.2, 65)
     spectra = {}
     for target in TARGET_STYLES:
         record = sources[target]
@@ -207,11 +208,11 @@ def plot_missing_mass(production, row, path, root_dir, run_info_csv=None):
     ax.xaxis.set_major_locator(MultipleLocator(0.2))
     ax.legend(loc="upper center", ncols=5, frameon=False, columnspacing=1.35,
               handletextpad=0.45, fontsize=15)
-    fig.text(
-        0.12, 0.042,
+    ax.text(
+        0.5, -0.16,
         (r"$%.2f\leq x_B<%.2f$,  $%.2f\leq -t'<%.2f$ GeV$^2$"
          % (*xb_limits(row), *tprime_limits(row))),
-        fontsize=13,
+        transform=ax.transAxes, ha="center", va="top", fontsize=13,
     )
     save(fig, path)
 
