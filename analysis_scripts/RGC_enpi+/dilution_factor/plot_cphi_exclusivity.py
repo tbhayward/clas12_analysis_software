@@ -107,9 +107,10 @@ def panel(ax, edges, n, c, sums, r):
     carbon, = ax.step(centers, alpha*c/norm, where="mid", color="#D55E00", lw=1.8, label="Scaled carbon")
     peak, = ax.plot(x, signal/norm, color="#008568", lw=2.2, label="Neutron peak")
     bg, = ax.plot(x, residual/norm, "--", color="#B4354D", lw=1.7, label="Residual background")
-    model, = ax.plot(x, total/norm, color="#784399", lw=2.3, label="Total fit (smoothed)")
+    model, = ax.plot(x, total/norm, color="#784399", lw=2.3, label="Total fit")
     band = ax.axvspan(mu-2*width, mu+2*width, color="#0072B2", alpha=.13, lw=0,
                       label="Neutron selection", zorder=0)
+    ax.axvline(fits.NEUTRON_MASS2_GEV2, color="#454545", lw=.9, ls="--", zorder=1)
     ax.set_xlim(left, right)
     ax.margins(y=.09)
     ax.xaxis.set_major_locator(MultipleLocator(.1))
@@ -118,8 +119,6 @@ def panel(ax, edges, n, c, sums, r):
     ax.tick_params(which="both", direction="in", top=True, right=True)
     ax.tick_params(which="major", length=6)
     ax.set_xlabel(r"$M_X^2(e^\prime\pi^+)\ (\mathrm{GeV}^2)$", fontsize=19)
-    ax.text(.5, .5, "PRELIMINARY", transform=ax.transAxes, ha="center", va="center",
-            fontsize=42, weight="bold", rotation=24, color=".4", alpha=.16, zorder=.5)
     return [data, carbon, peak, bg, model, band]
 
 
@@ -133,11 +132,13 @@ def main():
     n, sums = spectra(nh3, edges, bins, records, args.root_dir, True)
     c, _ = spectra(carbon, edges, bins, records, args.root_dir, False)
     plt.rcParams.update({"font.family": "STIXGeneral", "mathtext.fontset": "stix", "font.size": 15})
-    fig, axes = plt.subplots(1, 2, figsize=(14, 6))
-    fig.subplots_adjust(left=.077, right=.985, bottom=.16, top=.79, wspace=.16)
+    fig, axes = plt.subplots(1, 2, sharey=True, figsize=(14, 6))
+    fig.subplots_adjust(left=.077, right=.985, bottom=.16, top=.79, wspace=0)
     for ax, i in zip(axes, BINS):
         handles = panel(ax, edges, n[i], c[i], sums[i], records[i])
-    axes[0].set_ylabel(r"Fraction of $\mathrm{NH}_3$ events per bin", fontsize=18)
+    axes[0].set_ylabel("Normalized counts", fontsize=18)
+    fig.text(.531, .475, "PRELIMINARY", ha="center", va="center", rotation=14,
+             fontsize=88, weight="bold", color=".4", alpha=.16)
     fig.legend(handles=handles, loc="upper center", ncol=6, frameon=False,
                columnspacing=1.2, handletextpad=.45, fontsize=15)
     args.output_dir.mkdir(parents=True, exist_ok=True)
