@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 
-from piplus_feasibility import PERIODS, calibration, exposure, np, plt, write_json
+from piplus_feasibility import PERIODS, calibration, calibration_metadata, exposure, np, plt, write_json
 
 RGC = Path(__file__).resolve().parent.parent / "RGC_enpi+" / "asymmetry_extraction"
 sys.path.insert(0, str(RGC))
@@ -132,7 +132,8 @@ def profile_bin(grid, h_data, events, states, dilution, bid):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("calibration", type=Path)
+    parser.add_argument("calibration", type=Path, nargs="?",
+                        help="Optional hydrogen CSV override. Default is 50/50 helicity exposure.")
     parser.add_argument("--output", type=Path, default=Path("output/piplus_feasibility"))
     parser.add_argument("--period", choices=PERIODS, action="append")
     parser.add_argument("--bin", type=int, choices=range(1, 25), action="append")
@@ -213,7 +214,7 @@ def main():
     output = args.output / "note"
     write_json(output / "joint_profile.json",
                dict(q2_range=args.q2_range, cuts=str(args.cuts), dilution=str(dilution_path),
-                    run_info=str(args.run_info), calibration=str(args.calibration),
+                    run_info=str(args.run_info), **calibration_metadata(args.calibration),
                     rgc_inputs={p: str(path) for p, path in inputs.items()}, bins=results))
     fig, axes = plt.subplots(4, 6, figsize=(18, 9), sharex=True)
     for bid, ax in enumerate(axes.flat, 1):

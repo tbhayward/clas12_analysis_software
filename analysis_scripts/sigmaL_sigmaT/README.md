@@ -20,20 +20,21 @@ Selection fits a Gaussian and linear continuum to the missing-neutron peak indep
 
 ## Joint hydrogen and RGC fit
 
-Provide `hydrogen_run_calibration.csv` with header `period,runnum,pb,charge_plus,charge_minus`. Use the period keys in `piplus_feasibility.py --help`, positive polarization magnitudes as fractions, and charges in the stored helicity convention. Records must cover the selected runs, including the processed RGK subset.
+The joint fit assumes equal positive and negative helicity exposure for every hydrogen run. It uses the recorded event helicities and obtains the RGA beam polarization from the converter’s run ranges. RGK and unmatched runs use a provisional beam polarization of 0.83. Only RGC requires measured helicity charges.
+
+After selection, run
 
 ```sh
-python3 piplus_feasibility.py --select
-python3 piplus_joint_fit.py hydrogen_run_calibration.csv
+python3 piplus_joint_fit.py
 ```
 
-The joint fit also requires pandas and iminuit. It reads all three production RGC periods with the existing run-state exposures, nominal carbon-assisted mass windows, and matching dilution products. Use `--cuts` and `--dilution` if those products are elsewhere. Rerun selection to include the UU basis in the hydrogen event cache.
+The joint fit requires pandas and iminuit. It reads all three production RGC periods with the existing run-state exposures, nominal carbon-assisted mass windows, and matching dilution products. Use `--cuts` and `--dilution` if those products are elsewhere. An optional positional CSV with header `period,runnum,pb,charge_plus,charge_minus` overrides both hydrogen polarization and exposure for calibration studies.
 
 The two UU cosine coefficients and the LU sine coefficient are shared across hydrogen and RGC. RGC also fits both UL harmonics and both LL terms using the production beam-axis conventions. The UL and LL contributions depend on the same azimuthal denominator, so their spin-state dependence informs both floating UU coefficients. At each point in \(u=R/(1+R)\), all seven response coefficients and the RGC dilution nuisances are profiled. Response coefficients are normalized to \(\sigma_T+\sigma_L\). The endpoint \(u=1\) represents the infinite-ratio limit of the feasibility model. Outputs include the profile PNG, per-point fits and convergence, and the conditional UU covariance where available.
 
 The joint fit uses the original 24 note bins and assumes the shared responses are constant within each bin. `--q2-range LOW HIGH` restricts both samples to the same \(Q^2\) interval as a feasibility check. The separate `--binning q2` hydrogen diagnostic remains available. A joint fit in those finer bins requires RGC selection and dilution inputs appropriate to that binning.
 
-The earlier hydrogen-only diagnostic is available with `python3 piplus_feasibility.py --profile hydrogen_run_calibration.csv`. It fixes the UU cosine terms to zero and provides a baseline for comparison.
+The earlier hydrogen-only diagnostic is available with `python3 piplus_feasibility.py --profile`. It fixes the UU cosine terms to zero and provides a baseline for comparison.
 
 For the RGC reference, reuse the production seven-ratio likelihood, carbon-assisted windows, run information, and dilution products. From the same directory:
 

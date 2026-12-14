@@ -292,8 +292,30 @@ def inspect_period(args, period):
     # endwith
 
 
+def default_beam_pol(period, runs):
+    """Mirror getPol in processing_scripts/convert_txt_to_root.cpp for hydrogen."""
+    if period.startswith("rgk"):
+        return np.full(len(runs), .83)
+    # endif
+    return np.select(
+        [runs <= 4325, (runs >= 5032) & (runs < 5333),
+         (runs >= 5333) & (runs <= 5666), (runs >= 6616) & (runs <= 6783)],
+        [.8882, .8592, .8922, .8453], default=.83)
+
+
+def calibration_metadata(path):
+    if path is not None:
+        return dict(calibration=str(path.resolve()), hydrogen_exposure="CSV")
+    # endif
+    return dict(calibration=None, hydrogen_exposure="50/50 per run",
+                hydrogen_beam_pol="converter getPol run ranges, provisional 0.83 for RGK and unmatched runs")
+
+
 def calibration(path):
     """Charges must match the helicity sign stored in the selected ROOT tree."""
+    if path is None:
+        return None
+    # endif
     records = {}
     with path.open(newline="") as source:
         for row in csv.DictReader(source):
@@ -341,6 +363,10 @@ def fit_lu(denominator, lu, helicity, charge_asymmetry):
 
 
 def exposure(rows, period, records):
+    if records is None:
+        pb = default_beam_pol(period, rows["runnum"])
+        return rows["lu"] * pb, np.zeros(len(rows))
+    # endif
     runs, inverse = np.unique(rows["runnum"], return_inverse=True)
     missing = [int(run) for run in runs if (period, int(run)) not in records]
     if missing:
@@ -431,7 +457,7 @@ def run_profile(args):
     fig.savefig(stem.with_suffix(".png"), dpi=130)
     plt.close(fig)
     write_json(stem.with_suffix(".json"),
-               dict(calibration=str(args.profile.resolve()), binning=args.binning,
+               dict(**calibration_metadata(args.profile), binning=args.binning,
                     periods=list(samples),
                     model="hydrogen only, UU fixed to zero, conditional on run, provisional mass windows",
                     epsilon_mode=args.epsilon_mode, bins=results))
@@ -447,10 +473,11 @@ def main():
     parser.add_argument("--select", action="store_true")
     parser.add_argument("--phi-units", choices=("radians", "degrees"), default="radians")
     parser.add_argument("--max-entries", type=int)
-    parser.add_argument("--profile", type=Path, metavar="RUN_CALIBRATION_CSV")
+    parser.add_argument("--profile", nargs="?", type=Path, default=False, const=None,
+                        metavar="OPTIONAL_CSV", help="Profile with equal helicity exposure by default")
     parser.add_argument("--epsilon-mode", choices=("event", "period"), default="event")
     args = parser.parse_args()
-    if args.profile:
+    if args.profile is not False:
         if args.select:
             parser.error("run selection and profiling separately")
         # endif
