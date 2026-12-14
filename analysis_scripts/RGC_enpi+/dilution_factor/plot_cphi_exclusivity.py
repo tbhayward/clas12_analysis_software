@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fa22 exclusivity examples using the nominal channel-selection fits, without refitting.
 
-Each panel sums to unity over displayed NH3 bins. All components use that
+Also render the nominal window for all 24 bins. Each example panel sums to unity over displayed NH3 bins. All components use that
 same divisor. Kinematic means use NH3 events within the nominal neutron cut.
 """
 import argparse
@@ -14,6 +14,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.ticker import AutoMinorLocator, MultipleLocator
 import numpy as np
+import pandas as pd
 import uproot
 
 HERE = Path(__file__).resolve().parent
@@ -112,7 +113,7 @@ def panel(ax, edges, n, c, sums, r):
                       label="Neutron selection", zorder=0)
     ax.axvline(fits.NEUTRON_MASS2_GEV2, color="#454545", lw=.9, ls="--", zorder=1)
     ax.set_xlim(left, right)
-    ax.margins(y=.09)
+    ax.set_ylim(0, 0.12)
     ax.xaxis.set_major_locator(MultipleLocator(.1))
     for axis in (ax.xaxis, ax.yaxis):
         axis.set_minor_locator(AutoMinorLocator(2))
@@ -120,6 +121,42 @@ def panel(ax, edges, n, c, sums, r):
     ax.tick_params(which="major", length=6)
     ax.set_xlabel(r"$M_X^2(e^\prime\pi^+)\ (\mathrm{GeV}^2)$", fontsize=19)
     return [data, carbon, peak, bg, model, band]
+
+
+def plot_selection(folder, output):
+    table = folder / "final_carbon_assisted_cuts/tables/final_carbon_assisted_mx2_cuts.csv"
+    cuts = pd.read_csv(table).sort_values("bin_number")
+    bins = cuts["bin_number"].to_numpy()
+    if not np.array_equal(bins, np.arange(1, 25)):
+        raise ValueError(f"Expected one cut per bin from 1 to 24 in {table}")
+    low = cuts["nominal_fa22_min_gev2"].to_numpy(float)
+    high = cuts["nominal_fa22_max_gev2"].to_numpy(float)
+    mean = cuts["shared_mean_gev2"].to_numpy(float)
+    error = cuts["shared_mean_error_gev2"].to_numpy(float)
+
+    fig, ax = plt.subplots(figsize=(14, 4.8))
+    fig.subplots_adjust(left=.075, right=.98, bottom=.19, top=.85)
+    ax.fill_between(bins, low, high, color="#0072B2", alpha=.15, lw=0,
+                    label="Nominal selection")
+    ax.axhline(fits.NEUTRON_MASS2_GEV2, color="#454545", lw=1, ls="--", label=r"$m_n^2$")
+    ax.errorbar(bins, mean, yerr=error, fmt="o-", color="#006198", lw=1.5,
+                ms=5, capsize=3, label="Fitted peak", clip_on=False, zorder=4)
+    ax.set_xticks(bins)
+    ax.set_xlim(1, 24)
+    ax.set_ylim(.6, 1.1)
+    ax.yaxis.set_major_locator(MultipleLocator(.1))
+    ax.yaxis.set_minor_locator(AutoMinorLocator(2))
+    ax.tick_params(which="both", direction="in", top=True, right=True)
+    ax.set_title("Exclusivity selection by bin", fontsize=23, pad=12)
+    ax.set_xlabel("Kinematic bin", fontsize=18)
+    ax.set_ylabel(r"$M_X^2\ (\mathrm{GeV}^2)$", fontsize=19)
+    ax.text(.5, .5, "PRELIMINARY", transform=ax.transAxes, ha="center", va="center",
+            fontsize=78, weight="bold", rotation=12, color=".4", alpha=.16, zorder=.5)
+    ax.legend(loc="lower center", ncol=3, frameon=False)
+    path = output / "fa22_exclusivity_by_bin.png"
+    fig.savefig(path, dpi=300, facecolor="white")
+    plt.close(fig)
+    print(f"Wrote {path}")
 
 
 def main():
@@ -146,6 +183,7 @@ def main():
     fig.savefig(path, dpi=300, facecolor="white")
     plt.close(fig)
     print(f"Wrote {path}")
+    plot_selection(args.fit_dir, args.output_dir)
 
 
 if __name__ == "__main__":
