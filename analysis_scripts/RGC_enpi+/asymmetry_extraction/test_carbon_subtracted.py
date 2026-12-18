@@ -80,11 +80,38 @@ class JointTest(unittest.TestCase):
                              (1, 5, -1, .2, .4, .5, 2., .7)],
                             dtype=[(k, float) for k in "bin runnum helicity uu1 uu2 lu Q2 epsilon".split()])
             np.save(path, rows)
-            term, stats = joint.hydrogen_term(({"p": [path]}, {("p", 5): (.8, 3., 1.)}), 1)
+            term, stats = joint.hydrogen_term(({"p": [path]}, {("p", 5): (.8, 3., 1.)}, "all"), 1)
             self.assertEqual(stats["p"]["count"], 2)
             uu, beam = 1+.2*.1+.4*.2, .8*.5*.3
             prob = 3*(uu+beam)/(4*uu+2*beam)
             self.assertAlmostEqual(term(.1,.2,.3), -np.log(prob*(1-prob)))
+
+    def test_rga_sample_variants(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            import sys
+            sys.path.insert(0, str(joint.LT))
+            import piplus_feasibility as lt
+            rows = np.zeros(3, dtype=lt.DTYPE)
+            rows["bin"], rows["runnum"], rows["helicity"] = 1, 5300, 1
+            rows["Q2"] = [1.2, 1.5, 1.6]
+            for period in lt.PERIODS:
+                if not period.startswith("rga_"):
+                    continue
+                path = root/period
+                path.mkdir()
+                np.save(path/"data.npy", rows)
+                prod.write_json(path/"selection.json", dict(
+                    source={"t_definition": "mesonic_pi_plus_v1"}, binning="note",
+                    entry_limit=None, selected_counts=[3]+[0]*23, selected_chunks=["data.npy"]))
+            for sample, count in (("all", 15), ("inbending", 9), ("out-q2", 11)):
+                inputs, identity = joint.rga_inputs(root, None, [1], sample)
+                term, stats = joint.hydrogen_term(inputs, 1)
+                self.assertEqual(sum(p["count"] for p in stats.values()), count)
+                self.assertAlmostEqual(term(0, 0, 0), count*np.log(2))
+                for period, p in stats.items():
+                    if "_out_" in period and sample == "out-q2":
+                        self.assertAlmostEqual(p["mean_Q2"], 1.6)
 
     def test_equal_shapes(self):
         nominal, _ = prod.make_bin_nll(*self.a, self.d, 1, "nominal")

@@ -57,7 +57,11 @@ def mix(h, c, f):
 LT = HERE.parents[1] / "sigmaL_sigmaT"
 
 
-def rga_inputs(folder, calibration, bins):
+RGA_OUTPUTS = {"all": "carbon_rga", "inbending": "carbon_rga_inbending",
+               "out-q2": "carbon_rga_out_q2gt1p5"}
+
+
+def rga_inputs(folder, calibration, bins, sample):
     """Fingerprint the selected note bins, excluding RGK."""
     import sys
     sys.path.insert(0, str(LT))
@@ -65,10 +69,10 @@ def rga_inputs(folder, calibration, bins):
     records = lt.calibration(calibration)
     counts = np.zeros(prod.NUMBER_OF_BINS, dtype=int)
     files = {}
-    identity = dict(selection_code=prod.sha256_file(LT/"piplus_feasibility.py"),
+    identity = dict(sample=sample, selection_code=prod.sha256_file(LT/"piplus_feasibility.py"),
                     calibration=prod.sha256_file(calibration) if calibration else "equal exposure")
     for p in lt.PERIODS:
-        if not p.startswith("rga_"):
+        if not p.startswith("rga_") or (sample == "inbending" and "_inb_" not in p):
             continue
         path = folder/p/"selection.json"
         meta = json.loads(path.read_text())
@@ -80,11 +84,11 @@ def rga_inputs(folder, calibration, bins):
         files[p] = [path.parent/name for name in meta["selected_chunks"]]
         identity[p] = [prod.sha256_file(path), [(str(v), v.stat().st_size, v.stat().st_mtime_ns)
                                                for v in files[p]]]
-    print("RGA selected by bin:", counts.tolist(), flush=True)
+    print(f"RGA {sample}: {list(files)}, counts before optional Q² cut:", counts.tolist(), flush=True)
     empty = [b for b in bins if not counts[b-1]]
     if empty:
         raise ValueError(f"No RGA events in bins {empty}. Inspect selection.json peak fits before fitting.")
-    return (files, records), identity
+    return (files, records, sample), identity
 
 
 def hydrogen_term(inputs, b):
@@ -92,13 +96,16 @@ def hydrogen_term(inputs, b):
     if str(LT) not in sys.path:
         sys.path.insert(0, str(LT))
     from piplus_feasibility import exposure
-    files, records = inputs
+    files, records, sample = inputs
     blocks, summary = [], {}
     for period, paths in files.items():
         pieces = []
         for path in paths:
             chunk = np.load(path, mmap_mode="r")
-            pieces.append(chunk[chunk["bin"] == b])
+            mask = chunk["bin"] == b
+            if sample == "out-q2" and "_out_" in period:
+                mask &= chunk["Q2"] > 1.5
+            pieces.append(chunk[mask])
         if not pieces or not sum(map(len, pieces)):
             summary[period] = {"count": 0}
             continue
@@ -241,7 +248,7 @@ def fit_worker(ammonia, carbon, dilution, b, rga=None):
     base = result["nominal"]
     seed = [base["values"][k] for k in H]
     full = fit_joint(combined, aux, [r.value for r in aux], seed, base, b)
-    result.update(rga=hydrogen, rga_periods=summary, combined=full["joint"],
+    result.update(rga_sample=rga[2], rga=hydrogen, rga_periods=summary, combined=full["joint"],
                   combined_trials=full["trials"], combined_warnings=full["warnings"])
     return result
 
@@ -369,6 +376,17 @@ def run_bins(args, out, ammonia, carbon, dilution, source, cut, signature, rga=N
     pd.DataFrame(rows).to_csv(tmp, index=False)
     tmp.replace(out/"comparison.csv")
     if rga is not None:
+        kinematics = []
+        for b, result in sorted(results.items()):
+            meta = result["nominal"]["metadata"]
+            periods = [p for p in result["rga_periods"].values() if p["count"]]
+            weights = [p["count"] for p in periods]
+            kinematics.append(dict(
+                bin_number=b, sample=result["rga_sample"], rga_count=sum(weights),
+                rgc_Q2=meta["mean_Q2_gev2"], rgc_epsilon=meta["mean_epsilon"],
+                rga_Q2=np.average([p["mean_Q2"] for p in periods], weights=weights),
+                rga_epsilon=np.average([p["mean_epsilon"] for p in periods], weights=weights)))
+        pd.DataFrame(kinematics).to_csv(out/"kinematics.csv", index=False)
         plot_comparison(results, out)
 
 
@@ -386,9 +404,15 @@ def main():
     parser.add_argument("--dilution-json", type=Path)
     parser.add_argument("--input", type=prod.parse_input_override, action="append", default=[])
     parser.add_argument("--carbon-input", type=prod.parse_input_override, action="append", default=[])
-    parser.add_argument("--output-dir", type=Path, default=HERE/"output/carbon_rga")
+    parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--rga-sample", choices=RGA_OUTPUTS, default="all",
+                        help="inbending selects three inbending periods. out-q2 uses all five, "
+                             "requiring Q² > 1.5 GeV² only for outbending.")
     args = parser.parse_args()
-    out = args.output_dir.resolve()
+    if args.rgc_only and args.rga_sample != "all":
+        parser.error("--rgc-only excludes RGA sample variations")
+    out = (args.output_dir or HERE/"output"/RGA_OUTPUTS[args.rga_sample]).resolve()
+    print(f"Output directory: {out}", flush=True)
     production = (HERE/"output/asymmetry_extraction").resolve()
     if out == production or production in out.parents:
         parser.error("Choose a directory outside production results")
@@ -402,7 +426,7 @@ def main():
     identities = {}
     rga = None
     if not args.rgc_only:
-        rga, identities["RGA"] = rga_inputs(args.rga_dir.resolve(), args.calibration, args.bins)
+        rga, identities["RGA"] = rga_inputs(args.rga_dir.resolve(), args.calibration, args.bins, args.rga_sample)
         print("RGA exposure:", args.calibration or "equal helicity charges", flush=True)
 
     def sample(target, records, overrides):
