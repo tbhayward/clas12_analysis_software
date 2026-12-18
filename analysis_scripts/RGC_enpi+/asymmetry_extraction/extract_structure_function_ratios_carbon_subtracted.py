@@ -57,12 +57,13 @@ def mix(h, c, f):
 LT = HERE.parents[1] / "sigmaL_sigmaT"
 
 
-def rga_inputs(folder, calibration):
+def rga_inputs(folder, calibration, bins):
     """Fingerprint the selected note bins, excluding RGK."""
     import sys
     sys.path.insert(0, str(LT))
     import piplus_feasibility as lt
     records = lt.calibration(calibration)
+    counts = np.zeros(prod.NUMBER_OF_BINS, dtype=int)
     files = {}
     identity = dict(selection_code=prod.sha256_file(LT/"piplus_feasibility.py"),
                     calibration=prod.sha256_file(calibration) if calibration else "equal exposure")
@@ -71,11 +72,18 @@ def rga_inputs(folder, calibration):
             continue
         path = folder/p/"selection.json"
         meta = json.loads(path.read_text())
+        if meta.get("source", {}).get("t_definition") != "mesonic_pi_plus_v1":
+            raise ValueError(f"{path}: rebuild RGA selection with mesonic t using piplus_feasibility.py --select")
         if meta["binning"] != "note" or meta["entry_limit"] is not None:
             raise ValueError(f"Need full note selection for {p}")
+        counts += np.asarray(meta["selected_counts"], dtype=int)
         files[p] = [path.parent/name for name in meta["selected_chunks"]]
         identity[p] = [prod.sha256_file(path), [(str(v), v.stat().st_size, v.stat().st_mtime_ns)
                                                for v in files[p]]]
+    print("RGA selected by bin:", counts.tolist(), flush=True)
+    empty = [b for b in bins if not counts[b-1]]
+    if empty:
+        raise ValueError(f"No RGA events in bins {empty}. Inspect selection.json peak fits before fitting.")
     return (files, records), identity
 
 
@@ -394,7 +402,7 @@ def main():
     identities = {}
     rga = None
     if not args.rgc_only:
-        rga, identities["RGA"] = rga_inputs(args.rga_dir.resolve(), args.calibration)
+        rga, identities["RGA"] = rga_inputs(args.rga_dir.resolve(), args.calibration, args.bins)
         print("RGA exposure:", args.calibration or "equal helicity charges", flush=True)
 
     def sample(target, records, overrides):

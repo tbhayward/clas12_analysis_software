@@ -76,6 +76,15 @@ def bin_numbers(xb, second, x_edges, second_edges):
     return np.where(valid, ix * ny + iy + 1, 0)
 
 
+def mesonic_t(q2, w, mx2, pion_p):
+    """(q - pion)^2 for a stationary proton, using the measured recoil mass.
+
+    Mx2 = (P + q - pion)^2 and W^2 = (P + q)^2 imply
+    t = Mx2 - W^2 - Q^2 + 2 MP E_pi, also for off-peak events.
+    """
+    return mx2 - w**2 - q2 + 2*MP*np.hypot(pion_p, MPI)
+
+
 def selection_rows(a, mode, phi_units):
     with np.errstate(divide="ignore", invalid="ignore"):
         epsilon = a["DepB"] / a["DepA"]
@@ -83,7 +92,10 @@ def selection_rows(a, mode, phi_units):
         uu1 = a["DepV"] / a["DepA"] * np.cos(phi)
         uu2 = epsilon * np.cos(2 * phi)
         lu = a["DepW"] / a["DepA"] * np.sin(phi)
-        if a["minus_tprime"] is not None:
+        if "pion_p" in a:
+            t = mesonic_t(a["Q2"], a["W"], a["Mx2"], a["pion_p"])
+            tp = exact_tmin(a["Q2"], a["W"]) - t
+        elif a["minus_tprime"] is not None:
             tp = -a["minus_tprime"]
         elif mode == "note":
             tp = a["tmin"] - a["t"]
@@ -154,9 +166,17 @@ def inspect_period(args, period):
         info["branches"] = tree.typenames()
         branches = {key: next((name for name in names if name in tree), None)
                     for key, names in ALIASES.items()}
+        if period.startswith("rga_"):
+            for key in ("minus_tprime", "t", "tmin"):
+                branches.pop(key)
+            branches["pion_p"] = next((name for name in ("p_p", "p1_p", "pi_p")
+                                       if name in tree), None)
+            info["t_definition"] = "mesonic_pi_plus_v1"
         info["mapped_branches"] = branches
         missing = set(key for key, name in branches.items() if name is None)
-        if args.binning == "note" and branches["minus_tprime"] is not None:
+        if "pion_p" in branches:
+            pass  # All mapped branches required. No stored t inputs.
+        elif args.binning == "note" and branches["minus_tprime"] is not None:
             missing -= {"t", "tmin"}
         else:
             missing.discard("minus_tprime")
@@ -248,16 +268,19 @@ def inspect_period(args, period):
             # endif
         # endfor
         parts = []
+        selected_counts = np.zeros(len(fits)+1, dtype=int)
         for a in chunks(keys):
             rows = selection_rows(a, args.binning, args.phi_units)
             mass, bid = rows["Mx2"], rows["bin"]
             selected = rows[(mass >= lo[bid]) & (mass <= hi[bid])]
             if len(selected):
+                selected_counts += np.bincount(selected["bin"], minlength=len(fits)+1)
                 name = f"selected_{len(parts):05d}.npy"
                 np.save(directory / name, selected)
                 parts.append(name)
             # endif
         # endfor
+        print(f"{period} selected by bin: {selected_counts[1:].tolist()}", flush=True)
         fig, axes = plt.subplots(5, 6, figsize=(18, 11), sharex=True)
         for bid, ax in enumerate(axes.flat, 1):
             if bid > len(fits):
@@ -283,7 +306,7 @@ def inspect_period(args, period):
         write_json(directory / "selection.json",
                    dict(source=info, binning=args.binning, phi_units=args.phi_units,
                         entry_limit=args.max_entries, preselected=preselected, fits=fits,
-                        selected_chunks=parts))
+                        selected_chunks=parts, selected_counts=selected_counts[1:].tolist()))
         for old in directory.glob("selected_*.npy"):
             if old.stem.removeprefix("selected_").isdigit() and old.name not in parts:
                 old.unlink()
