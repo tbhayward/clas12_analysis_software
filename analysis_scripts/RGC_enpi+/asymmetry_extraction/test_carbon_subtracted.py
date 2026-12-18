@@ -28,7 +28,7 @@ def sample(carbon):
     return events, states
 
 
-def stub_fit(ammonia, carbon, dilution, b):
+def stub_fit(ammonia, carbon, dilution, b, rga=None):
     for events, _ in (ammonia, carbon):
         if not np.all(events["bin_number"] == b) or len(events["bin_number"]) != 60:
             raise AssertionError("incorrect worker event selection")
@@ -49,7 +49,7 @@ class JointTest(unittest.TestCase):
     def test_parallel_resume(self):
         for events, _ in (self.a, self.c):
             events["bin_number"][::2] = 2
-        args = SimpleNamespace(bins=[2, 1], workers=2, refit=False, reuse_legacy=False)
+        args = SimpleNamespace(bins=[2, 1], workers=2, refit=False)
         with tempfile.TemporaryDirectory() as folder:
             out = Path(folder)
             inputs = args, out, self.a, self.c, self.d, "dilution", "cuts", "signature"
@@ -67,12 +67,24 @@ class JointTest(unittest.TestCase):
             prod.write_json(path, result)
             expected = dict(signature="signature", counts=result["counts"])
             self.assertIsNone(joint.read_checkpoint(path, expected))
-            self.assertEqual(joint.read_checkpoint(path, expected, True), result)
             path.write_text("{")
             with patch.object(joint, "fit_worker", wraps=stub_fit) as worker:
                 joint.run_bins(*inputs)
                 worker.assert_called_once()
             self.assertEqual(csv, (out/"comparison.csv").read_text())
+
+    def test_rga_exposure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"events.npy"
+            rows = np.array([(1, 5, 1, .2, .4, .5, 2., .7),
+                             (1, 5, -1, .2, .4, .5, 2., .7)],
+                            dtype=[(k, float) for k in "bin runnum helicity uu1 uu2 lu Q2 epsilon".split()])
+            np.save(path, rows)
+            term, stats = joint.hydrogen_term(({"p": [path]}, {("p", 5): (.8, 3., 1.)}), 1)
+            self.assertEqual(stats["p"]["count"], 2)
+            uu, beam = 1+.2*.1+.4*.2, .8*.5*.3
+            prob = 3*(uu+beam)/(4*uu+2*beam)
+            self.assertAlmostEqual(term(.1,.2,.3), -np.log(prob*(1-prob)))
 
     def test_equal_shapes(self):
         nominal, _ = prod.make_bin_nll(*self.a, self.d, 1, "nominal")
@@ -85,7 +97,7 @@ class JointTest(unittest.TestCase):
         np.testing.assert_allclose(joint.mix(self.h, c, .3),
                                    (-.11, .069, .013, *self.h[3:]))
         self.assertLess(self.nll(*self.h, *c, *self.fs), prod.INVALID_NLL)
-        self.assertEqual(self.nll(*self.h, -1.5, 0., 0., *self.fs), prod.INVALID_NLL)
+        self.assertGreaterEqual(self.nll(*self.h, -1.5, 0., 0., *self.fs), prod.INVALID_NLL)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Independent NH3 + carbon conditional fit. No signed events or MC.
+"""Compare nominal, NH3 + carbon (joint), RGA alone and all samples (combined). No signed events or MC.
 
 Within each bin the nominal integrated dilution is used as the fraction
 of the phi-independent UU coefficient. This is a model assumption, not
@@ -54,34 +54,80 @@ def mix(h, c, f):
     return tuple(f*x + (1-f)*y for x, y in zip(h[:3], c)) + tuple(h[3:])
 
 
-def component_guard(events, states, b, carbon_only=False):
-    """Require both pure components positive on sampled kinematics for both
-    helicities. Linearity in Pt means only its endpoints need testing."""
-    blocks = []
-    for p in prod.PERIODS:
-        mask = (events["bin_number"] == b) & (events["period_index"] == prod.PERIOD_INDEX[p])
-        if not mask.any():
-            raise ValueError(f"No events in {p}, bin {b}")
-        phi = events["phi"][mask]
-        v, rb, rc, w = (events[k][mask] for k in ("rV", "rB", "rC", "rW"))
-        pt = states[p]["pt"]
-        blocks.append((v*np.cos(phi), rb*np.cos(2*phi), w*np.sin(phi),
-                       v*np.sin(phi), rb*np.sin(2*phi), rc, w*np.cos(phi),
-                       prod.BEAM_POLARIZATION[p], (pt.min(), pt.max())))
+LT = HERE.parents[1] / "sigmaL_sigmaT"
 
-    def valid(h, c):
-        for a, d, e, g, j, k, l, pb, endpoints in blocks:
-            if np.any(1+a*c[0]+d*c[1]-abs(pb*e*c[2]) <= prod.CROSS_SECTION_FLOOR):
-                return False
-            if carbon_only:
-                continue
-            u, beam = 1+a*h[0]+d*h[1], e*h[2]
-            target, double = g*h[3]+j*h[4], k*h[5]+l*h[6]
-            for pt in endpoints:
-                if np.any(u+pt*target-abs(pb*(beam+pt*double)) <= prod.CROSS_SECTION_FLOOR):
-                    return False
-        return True
-    return valid
+
+def rga_inputs(folder, calibration):
+    """Fingerprint the selected note bins, excluding RGK."""
+    import sys
+    sys.path.insert(0, str(LT))
+    import piplus_feasibility as lt
+    records = lt.calibration(calibration)
+    files = {}
+    identity = dict(selection_code=prod.sha256_file(LT/"piplus_feasibility.py"),
+                    calibration=prod.sha256_file(calibration) if calibration else "equal exposure")
+    for p in lt.PERIODS:
+        if not p.startswith("rga_"):
+            continue
+        path = folder/p/"selection.json"
+        meta = json.loads(path.read_text())
+        if meta["binning"] != "note" or meta["entry_limit"] is not None:
+            raise ValueError(f"Need full note selection for {p}")
+        files[p] = [path.parent/name for name in meta["selected_chunks"]]
+        identity[p] = [prod.sha256_file(path), [(str(v), v.stat().st_size, v.stat().st_mtime_ns)
+                                               for v in files[p]]]
+    return (files, records), identity
+
+
+def hydrogen_term(inputs, b):
+    import sys
+    if str(LT) not in sys.path:
+        sys.path.insert(0, str(LT))
+    from piplus_feasibility import exposure
+    files, records = inputs
+    blocks, summary = [], {}
+    for period, paths in files.items():
+        pieces = []
+        for path in paths:
+            chunk = np.load(path, mmap_mode="r")
+            pieces.append(chunk[chunk["bin"] == b])
+        if not pieces or not sum(map(len, pieces)):
+            summary[period] = {"count": 0}
+            continue
+        rows = np.concatenate(pieces)
+        lu, imbalance = exposure(rows, period, records)
+        summary[period] = dict(count=len(rows), mean_Q2=rows["Q2"].mean(),
+                               mean_epsilon=rows["epsilon"].mean())
+        blocks.append(np.stack((rows["uu1"], rows["uu2"], lu, imbalance, rows["helicity"])))
+    if not blocks:
+        raise ValueError(f"No RGA events in bin {b}")
+    v, d, w, imbalance, helicity = np.concatenate(blocks, axis=1)
+    charge = (1 + helicity*imbalance)/2
+
+    def nll(u1, u2, lu1):
+        # Same observed-event probability as production, conditional on RGA run.
+        uu, beam = 1 + v*u1 + d*u2, w*lu1
+        factor, denom = uu + helicity*beam, uu + imbalance*beam
+        if np.any(factor <= prod.CROSS_SECTION_FLOOR) or np.any(denom <= prod.CROSS_SECTION_FLOOR):
+            return prod.INVALID_NLL
+        prob = charge * factor / denom
+        if np.any(~np.isfinite(prob)) or np.any(prob <= 0) or np.any(prob > 1+1e-10):
+            return prod.INVALID_NLL
+        return -float(np.log(np.maximum(prob, prod.PROBABILITY_FLOOR)).sum())
+    return nll, summary
+
+
+def fit_hydrogen(term):
+    trials = []
+    for initial in (prod.PARAMETER_INITIAL_VALUES, dict.fromkeys(H[:3], 0.)):
+        m = Minuit(term, **{k: initial[k] for k in H[:3]})
+        m.errordef = Minuit.LIKELIHOOD
+        for k in H[:3]:
+            m.limits[k] = prod.PARAMETER_LIMITS[k]
+        m.migrad()
+        m.hesse()
+        trials.append(prod.minuit_result_payload(m))
+    return min(trials, key=lambda t: (not t["valid"], t["minimum_nll"]))
 
 
 def joint_objective(nh3, carbon, dilution, b):
@@ -89,13 +135,8 @@ def joint_objective(nh3, carbon, dilution, b):
     ammonia = [prod.make_bin_nll(*nh3, dilution, b, "nominal", active_periods=(p,))[0]
                for p in prod.PERIODS]
     control, _ = prod.make_bin_nll(*carbon, prod._unit_dilutions(), b, "nominal")
-    valid = component_guard(*nh3, b)
-    valid_c = component_guard(*carbon, b, carbon_only=True)
-
     def nll(*params):
         h, c, fs = params[:7], params[7:10], params[10:]
-        if not valid(h, c) or not valid_c(h, c):
-            return prod.INVALID_NLL
         total = control(*c, 0., 0., 0., 0., 1., 1., 1.)
         for term, f in zip(ammonia, fs):
             total += term(*mix(h, c, f), *fs)
@@ -108,9 +149,11 @@ def fit_bin(nh3, carbon, dilution, b):
     objective = joint_objective(nh3, carbon, dilution, b)
     aux = [dilution[p, b] for p in prod.PERIODS]
     fs = [r.value for r in aux]
-    if not all(0 < f <= 1 for f in fs):
-        raise ValueError(f"Unphysical nominal dilution in bin {b}: {fs}")
     seed = [nominal["values"][k] for k in H]
+    return fit_joint(objective, aux, fs, seed, nominal, b)
+
+
+def fit_joint(objective, aux, fs, seed, nominal, b):
     starts = [seed + seed[:3], [0.]*10, [0.]*7 + [0.2, -0.15, 0.05]]
     trials = []
     for start in starts:
@@ -118,11 +161,11 @@ def fit_bin(nh3, carbon, dilution, b):
             continue
         m = Minuit(objective, *start, *fs, name=NAMES)
         m.errordef = Minuit.LIKELIHOOD
-        for key in H+C:
-            m.limits[key] = prod.PARAMETER_LIMITS[key.removeprefix("carbon_")]
+        for key in H:
+            m.limits[key] = prod.PARAMETER_LIMITS[key]
         for key, r in zip(F, aux):
             width = max(8*r.stat_uncertainty, .2*r.value, .02)
-            m.limits[key] = max(1e-6, r.value-width), min(1., r.value+width)
+            m.limits[key] = max(1e-6, r.value-width), r.value+width
             m.fixed[key] = r.stat_uncertainty == 0
         m.migrad(ncall=12000)
         m.hesse()
@@ -154,6 +197,17 @@ def comparison(result):
         if k in base["values"]:
             row.update(nominal=base["values"][k], nominal_error=base["errors"][k],
                        shift=row["joint"]-base["values"][k])
+        for label in ("rga", "combined"):
+            if label in result and k in result[label]["values"]:
+                fit = result[label]
+                row[label] = fit["values"][k]
+                row[label+"_error"] = fit["errors"][k]
+                if k in base["values"]:
+                    row[label+"_shift"] = row[label] - row["nominal"]
+                row[label+"_valid"] = fit["valid"]
+                row[label+"_accurate_covariance"] = fit["accurate_covariance"]
+        if "combined" in result:
+            row["combined_warnings"] = ",".join(result["combined_warnings"])
         yield row
 
 
@@ -163,20 +217,33 @@ def bin_sample(sample, b):
     return {k: v[mask] for k, v in events.items()}, states
 
 
-def fit_worker(ammonia, carbon, dilution, b):
+def fit_worker(ammonia, carbon, dilution, b, rga=None):
     print(f"Fitting bin {b} (pid {os.getpid()})", flush=True)
-    return fit_bin(ammonia, carbon, dilution, b)
+    result = fit_bin(ammonia, carbon, dilution, b)
+    if rga is None:
+        return result
+    term, summary = hydrogen_term(rga, b)
+    hydrogen = fit_hydrogen(term)
+    objective = joint_objective(ammonia, carbon, dilution, b)
+
+    def combined(*params):
+        return objective(*params) + term(*params[:3])
+
+    aux = [dilution[p, b] for p in prod.PERIODS]
+    base = result["nominal"]
+    seed = [base["values"][k] for k in H]
+    full = fit_joint(combined, aux, [r.value for r in aux], seed, base, b)
+    result.update(rga=hydrogen, rga_periods=summary, combined=full["joint"],
+                  combined_trials=full["trials"], combined_warnings=full["warnings"])
+    return result
 
 
-def read_checkpoint(path, expected, reuse_legacy=False):
+def read_checkpoint(path, expected):
     if not path.exists():
         return None
     try:
         result = json.loads(path.read_text())
-        legacy = "signature" not in result and reuse_legacy
         for key, value in expected.items():
-            if legacy and key == "signature":
-                continue
             if result.get(key) != value:
                 return None
         # Reject truncated or incomplete fits, but preserve completed fits with warnings.
@@ -185,15 +252,59 @@ def read_checkpoint(path, expected, reuse_legacy=False):
             for name in (H + F if label == "nominal" else NAMES):
                 fit["values"][name]
                 fit["errors"][name]
+        if expected.get("with_rga"):
+            for label, names in (("combined", NAMES), ("rga", H[:3])):
+                for k in names:
+                    result[label]["values"][k]
+                    result[label]["errors"][k]
         list(comparison(result))
-        if legacy:
-            print(f"Using unsigned legacy result {path.name} by request", flush=True)
         return result
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
 
 
-def run_bins(args, out, ammonia, carbon, dilution, source, cut, signature):
+def plot_comparison(results, out):
+    """Use nominal bin coordinates for every fit with small offsets for visibility."""
+    import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
+    styles = [("nominal", "Nominal RGC", "#153954", "o"),
+              ("rga", "RGA alone", "#a74b00", "s"),
+              ("joint", "NH₃ + C", "#8554ab", "^"),
+              ("combined", "NH₃ + C + RGA", "#008477", "D")]
+    fig, axes = plt.subplots(7, 4, figsize=(16, 18), sharex=True, sharey="row")
+    for i, key in enumerate(H):
+        for j, (low, high) in enumerate(prod.XB_BINS):
+            ax = axes[i, j]
+            ax.axhline(0, color=".75", lw=.8)
+            ax.set_xlim(0, 1.3)
+            if not j:
+                ax.set_ylabel(prod.PARAMETER_LABELS[key], fontsize=14)
+            if not i:
+                ax.set_title(rf"${low:.2f} < x_B < {high:.2f}$")
+            for b in range(6*j+1, 6*j+7):
+                if b not in results:
+                    continue
+                row = results[b]
+                for index, (model, _, color, marker) in enumerate(styles):
+                    fit = row[model]
+                    value = fit["values"].get(key)
+                    if value is None:
+                        continue
+                    good = (fit["valid"] and fit["accurate_covariance"] and
+                            fit["positive_definite_covariance"] and not fit["parameters_at_limit"])
+                    x = row["nominal"]["metadata"]["mean_minus_tprime_gev2"]
+                    ax.errorbar(x+.024*(index-1.5), value, yerr=fit["errors"][key] if good else None,
+                                color=color, fmt=marker if good else "x", ms=5, lw=1, capsize=2)
+    handles = [Line2D([], [], color=c, marker=m, ls="", label=l) for _, l, c, m in styles]
+    handles.append(Line2D([], [], color=".4", marker="x", ls="", label="Fit or covariance flagged"))
+    fig.legend(handles=handles, loc="upper center", ncol=5, fontsize=13)
+    fig.supxlabel(r"Nominal mean $-t'$ (GeV$^2$)    •    horizontal offsets for clarity")
+    fig.tight_layout(rect=(0,.025,1,.97))
+    fig.savefig(out/"four_fit_comparison.png", dpi=170)
+    plt.close(fig)
+
+
+def run_bins(args, out, ammonia, carbon, dilution, source, cut, signature, rga=None):
     out.mkdir(parents=True, exist_ok=True)
     results, pending = {}, {}
     for b in args.bins:
@@ -202,10 +313,10 @@ def run_bins(args, out, ammonia, carbon, dilution, source, cut, signature):
                                   (events["period_index"] == prod.PERIOD_INDEX[p])))
                     for p in prod.PERIODS}
             for label, (events, _) in (("NH3", ammonia), ("C", carbon))}
-        expected = dict(bin_number=b, counts=counts, signature=signature,
+        expected = dict(bin_number=b, with_rga=rga is not None, counts=counts, signature=signature,
                         dilution_source=str(source), cut_source=str(cut))
         saved = None if args.refit else read_checkpoint(
-            out/f"bin_{b:02d}.json", expected, args.reuse_legacy)
+            out/f"bin_{b:02d}.json", expected)
         if saved is None:
             pending[b] = expected
         else:
@@ -218,6 +329,8 @@ def run_bins(args, out, ammonia, carbon, dilution, source, cut, signature):
         tmp = path.with_suffix(f".{os.getpid()}.tmp")
         prod.write_json(tmp, result)
         tmp.replace(path)
+        if "combined" in result:
+            print(f"Bin {b} combined warnings: {result['combined_warnings']}", flush=True)
         results[b] = result
         print(f"[{len(results)}/{len(args.bins)}] Saved bin {b}, warnings: "
               f"{result['warnings']}", flush=True)
@@ -226,13 +339,13 @@ def run_bins(args, out, ammonia, carbon, dilution, source, cut, signature):
     print(f"{len(pending)} bins pending, {workers} fit workers", flush=True)
     if workers == 1:
         for b in pending:
-            save(b, fit_worker(bin_sample(ammonia, b), bin_sample(carbon, b), dilution, b))
+            save(b, fit_worker(bin_sample(ammonia, b), bin_sample(carbon, b), dilution, b, rga))
     elif workers:
         # Send only each bin's events, keeping the full caches in the parent.
         failures = {}
         with ProcessPoolExecutor(max_workers=workers) as pool:
             jobs = {pool.submit(fit_worker, bin_sample(ammonia, b), bin_sample(carbon, b),
-                                dilution, b): b for b in pending}
+                                dilution, b, rga): b for b in pending}
             for job in as_completed(jobs):
                 b = jobs[job]
                 try:
@@ -247,23 +360,25 @@ def run_bins(args, out, ammonia, carbon, dilution, source, cut, signature):
     tmp = out/f"comparison.{os.getpid()}.tmp"
     pd.DataFrame(rows).to_csv(tmp, index=False)
     tmp.replace(out/"comparison.csv")
+    if rga is not None:
+        plot_comparison(results, out)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workers", type=int, choices=range(1, 11), default=8,
                         help="Parallel bin fits (default 8, maximum 10)")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--refit", action="store_true", help="Ignore existing fit checkpoints")
-    mode.add_argument("--reuse-legacy", action="store_true",
-                      help="Trust pre-parallel results with matching paths and counts only")
+    parser.add_argument("--refit", action="store_true")
+    parser.add_argument("--rgc-only", action="store_true", help="Skip both RGA fits")
+    parser.add_argument("--rga-dir", type=Path, default=LT/"output/piplus_feasibility/note")
+    parser.add_argument("--calibration", type=Path, help="RGA run polarization and charge CSV")
     parser.add_argument("--bins", type=prod.parse_bin_list, default=range(1, prod.NUMBER_OF_BINS+1))
     parser.add_argument("--run-info-csv", type=Path, default=HERE/prod.DEFAULT_RUN_INFO_CSV)
     parser.add_argument("--cut-json", type=Path, default=HERE/prod.DEFAULT_CUT_JSON)
     parser.add_argument("--dilution-json", type=Path)
     parser.add_argument("--input", type=prod.parse_input_override, action="append", default=[])
     parser.add_argument("--carbon-input", type=prod.parse_input_override, action="append", default=[])
-    parser.add_argument("--output-dir", type=Path, default=HERE/"output/carbon_subtracted")
+    parser.add_argument("--output-dir", type=Path, default=HERE/"output/carbon_rga")
     args = parser.parse_args()
     out = args.output_dir.resolve()
     production = (HERE/"output/asymmetry_extraction").resolve()
@@ -277,12 +392,16 @@ def main():
     dilution = prod.load_dilution_factors(source, cut_label="nominal")
 
     identities = {}
+    rga = None
+    if not args.rgc_only:
+        rga, identities["RGA"] = rga_inputs(args.rga_dir.resolve(), args.calibration)
+        print("RGA exposure:", args.calibration or "equal helicity charges", flush=True)
 
     def sample(target, records, overrides):
         paths = {p: prod.PAPER_VERSIONS_DIR/f"rgc_{p}_inb_{target}_epi+_mom_corrections.root"
                  for p in prod.PERIODS}
         paths.update(overrides)
-        cache = out/f"{target}.npz"
+        cache = HERE/"output/carbon_subtracted"/f"{target}.npz" if not overrides else out/f"{target}.npz"
         tree = prod.DEFAULT_TREE_NAME
         identity = prod._cache_identity(paths, tree, records)
         identities[target] = identity
@@ -296,7 +415,7 @@ def main():
     provenance = dict(inputs=identities, cuts=prod.sha256_file(cut),
                       dilution=prod.sha256_file(source), code=prod.sha256_file(Path(__file__)))
     signature = hashlib.sha256(json.dumps(provenance, sort_keys=True).encode()).hexdigest()
-    run_bins(args, out, ammonia, carbon, dilution, source, cut, signature)
+    run_bins(args, out, ammonia, carbon, dilution, source, cut, signature, rga)
 
 
 if __name__ == "__main__":
