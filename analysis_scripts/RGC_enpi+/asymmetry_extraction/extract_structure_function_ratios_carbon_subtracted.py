@@ -8,6 +8,10 @@ Hesse errors are conditional on these assumptions. Differences from nominal
 are correlated and should not be assigned independent-error pulls.
 """
 import argparse
+from concurrent.futures import ProcessPoolExecutor, as_completed
+import hashlib
+import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -153,8 +157,106 @@ def comparison(result):
         yield row
 
 
+def bin_sample(sample, b):
+    events, states = sample
+    mask = events["bin_number"] == b
+    return {k: v[mask] for k, v in events.items()}, states
+
+
+def fit_worker(ammonia, carbon, dilution, b):
+    print(f"Fitting bin {b} (pid {os.getpid()})", flush=True)
+    return fit_bin(ammonia, carbon, dilution, b)
+
+
+def read_checkpoint(path, expected, reuse_legacy=False):
+    if not path.exists():
+        return None
+    try:
+        result = json.loads(path.read_text())
+        legacy = "signature" not in result and reuse_legacy
+        for key, value in expected.items():
+            if legacy and key == "signature":
+                continue
+            if result.get(key) != value:
+                return None
+        # Reject truncated or incomplete fits, but preserve completed fits with warnings.
+        for label in ("nominal", "joint"):
+            fit = result[label]
+            for name in (H + F if label == "nominal" else NAMES):
+                fit["values"][name]
+                fit["errors"][name]
+        list(comparison(result))
+        if legacy:
+            print(f"Using unsigned legacy result {path.name} by request", flush=True)
+        return result
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def run_bins(args, out, ammonia, carbon, dilution, source, cut, signature):
+    out.mkdir(parents=True, exist_ok=True)
+    results, pending = {}, {}
+    for b in args.bins:
+        counts = {
+            label: {p: int(np.sum((events["bin_number"] == b) &
+                                  (events["period_index"] == prod.PERIOD_INDEX[p])))
+                    for p in prod.PERIODS}
+            for label, (events, _) in (("NH3", ammonia), ("C", carbon))}
+        expected = dict(bin_number=b, counts=counts, signature=signature,
+                        dilution_source=str(source), cut_source=str(cut))
+        saved = None if args.refit else read_checkpoint(
+            out/f"bin_{b:02d}.json", expected, args.reuse_legacy)
+        if saved is None:
+            pending[b] = expected
+        else:
+            results[b] = saved
+            print(f"Resumed bin {b}, warnings: {saved['warnings']}", flush=True)
+
+    def save(b, result):
+        result.update(pending[b])
+        path = out/f"bin_{b:02d}.json"
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
+        prod.write_json(tmp, result)
+        tmp.replace(path)
+        results[b] = result
+        print(f"[{len(results)}/{len(args.bins)}] Saved bin {b}, warnings: "
+              f"{result['warnings']}", flush=True)
+
+    workers = min(args.workers, len(pending))
+    print(f"{len(pending)} bins pending, {workers} fit workers", flush=True)
+    if workers == 1:
+        for b in pending:
+            save(b, fit_worker(bin_sample(ammonia, b), bin_sample(carbon, b), dilution, b))
+    elif workers:
+        # Send only each bin's events, keeping the full caches in the parent.
+        failures = {}
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            jobs = {pool.submit(fit_worker, bin_sample(ammonia, b), bin_sample(carbon, b),
+                                dilution, b): b for b in pending}
+            for job in as_completed(jobs):
+                b = jobs[job]
+                try:
+                    save(b, job.result())
+                except Exception as exc:
+                    failures[b] = exc
+                    print(f"Bin {b} failed: {exc}", flush=True)
+        if failures:
+            raise RuntimeError(f"Failed bins: {sorted(failures)}") from next(iter(failures.values()))
+
+    rows = [row for b in sorted(results) for row in comparison(results[b])]
+    tmp = out/f"comparison.{os.getpid()}.tmp"
+    pd.DataFrame(rows).to_csv(tmp, index=False)
+    tmp.replace(out/"comparison.csv")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workers", type=int, choices=range(1, 11), default=8,
+                        help="Parallel bin fits (default 8, maximum 10)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--refit", action="store_true", help="Ignore existing fit checkpoints")
+    mode.add_argument("--reuse-legacy", action="store_true",
+                      help="Trust pre-parallel results with matching paths and counts only")
     parser.add_argument("--bins", type=prod.parse_bin_list, default=range(1, prod.NUMBER_OF_BINS+1))
     parser.add_argument("--run-info-csv", type=Path, default=HERE/prod.DEFAULT_RUN_INFO_CSV)
     parser.add_argument("--cut-json", type=Path, default=HERE/prod.DEFAULT_CUT_JSON)
@@ -174,6 +276,8 @@ def main():
     cuts = prod.load_channel_cuts(cut, cut_label="nominal")
     dilution = prod.load_dilution_factors(source, cut_label="nominal")
 
+    identities = {}
+
     def sample(target, records, overrides):
         paths = {p: prod.PAPER_VERSIONS_DIR/f"rgc_{p}_inb_{target}_epi+_mom_corrections.root"
                  for p in prod.PERIODS}
@@ -181,6 +285,7 @@ def main():
         cache = out/f"{target}.npz"
         tree = prod.DEFAULT_TREE_NAME
         identity = prod._cache_identity(paths, tree, records)
+        identities[target] = identity
         if not prod._event_cache_path(cache).exists():
             prod.build_event_cache(paths, tree, prod.DEFAULT_CHUNK_SIZE, records, cuts, cache)
         prod.validate_event_cache(cache, cuts, identity)
@@ -188,21 +293,10 @@ def main():
 
     ammonia = sample("NH3", prod.parse_run_info_csv(args.run_info_csv), args.input)
     carbon = sample("C", carbon_records(args.run_info_csv), args.carbon_input)
-    rows = []
-    for b in args.bins:
-        print(f"Fitting bin {b}", flush=True)
-        result = fit_bin(ammonia, carbon, dilution, b)
-        result["dilution_source"] = str(source)
-        result["cut_source"] = str(cut)
-        result["counts"] = {
-            label: {p: int(np.sum((events["bin_number"] == b) &
-                                  (events["period_index"] == prod.PERIOD_INDEX[p])))
-                    for p in prod.PERIODS}
-            for label, (events, _) in (("NH3", ammonia), ("C", carbon))}
-        prod.write_json(out/f"bin_{b:02d}.json", result)
-        rows.extend(comparison(result))
-        print(f"Bin {b} warnings: {result['warnings']}", flush=True)
-    pd.DataFrame(rows).to_csv(out/"comparison.csv", index=False)
+    provenance = dict(inputs=identities, cuts=prod.sha256_file(cut),
+                      dilution=prod.sha256_file(source), code=prod.sha256_file(Path(__file__)))
+    signature = hashlib.sha256(json.dumps(provenance, sort_keys=True).encode()).hexdigest()
+    run_bins(args, out, ammonia, carbon, dilution, source, cut, signature)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,10 @@
 """Small deterministic tests of the joint conditional objective."""
 import unittest
+from unittest.mock import patch
+from pathlib import Path
+from types import SimpleNamespace
+import json
+import tempfile
 import numpy as np
 import extract_structure_function_ratios_carbon_subtracted as joint
 
@@ -23,6 +28,15 @@ def sample(carbon):
     return events, states
 
 
+def stub_fit(ammonia, carbon, dilution, b):
+    for events, _ in (ammonia, carbon):
+        if not np.all(events["bin_number"] == b) or len(events["bin_number"]) != 60:
+            raise AssertionError("incorrect worker event selection")
+    values = dict.fromkeys(joint.NAMES, float(b))
+    fit = dict(values=values, errors=values)
+    return dict(nominal=fit, joint=fit, warnings=[])
+
+
 class JointTest(unittest.TestCase):
     def setUp(self):
         self.a, self.c = sample(False), sample(True)
@@ -31,6 +45,34 @@ class JointTest(unittest.TestCase):
         self.nll = joint.joint_objective(self.a, self.c, self.d, 1)
         self.h = (.1, -.12, .09, .04, -.03, .15, .12)
         self.fs = (.31, .34, .42)
+
+    def test_parallel_resume(self):
+        for events, _ in (self.a, self.c):
+            events["bin_number"][::2] = 2
+        args = SimpleNamespace(bins=[2, 1], workers=2, refit=False, reuse_legacy=False)
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            inputs = args, out, self.a, self.c, self.d, "dilution", "cuts", "signature"
+            with patch.object(joint, "fit_worker", stub_fit):
+                joint.run_bins(*inputs)
+            csv = (out/"comparison.csv").read_text()
+            self.assertEqual(len(csv.splitlines()), 27)
+            self.assertTrue(csv.splitlines()[1].startswith("1,"))
+            with patch.object(joint, "fit_worker", side_effect=AssertionError):
+                joint.run_bins(*inputs)
+            path = out/"bin_01.json"
+            result = json.loads(path.read_text())
+            self.assertIsNone(joint.read_checkpoint(path, {"signature": "different"}))
+            del result["signature"]
+            prod.write_json(path, result)
+            expected = dict(signature="signature", counts=result["counts"])
+            self.assertIsNone(joint.read_checkpoint(path, expected))
+            self.assertEqual(joint.read_checkpoint(path, expected, True), result)
+            path.write_text("{")
+            with patch.object(joint, "fit_worker", wraps=stub_fit) as worker:
+                joint.run_bins(*inputs)
+                worker.assert_called_once()
+            self.assertEqual(csv, (out/"comparison.csv").read_text())
 
     def test_equal_shapes(self):
         nominal, _ = prod.make_bin_nll(*self.a, self.d, 1, "nominal")
