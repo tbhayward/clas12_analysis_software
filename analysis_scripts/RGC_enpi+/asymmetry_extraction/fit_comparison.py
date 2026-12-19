@@ -1,4 +1,4 @@
-"""Five independent or simultaneous single-harmonic beam-spin fits."""
+"""Five beam-spin fits with optional unpolarized cosine modulations."""
 import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
@@ -67,7 +67,51 @@ def five_fits(hydrogen, carbon, ammonia, auxiliary):
     return results
 
 
-def rgc_terms(sample, periods, beam, depol):
+RATIOS = ("u1", "u2", "lu1")
+
+
+def uu_likelihood(h, basis, imbalance, uu1, uu2):
+    """Same run-conditional probability, now with both UU cosine terms."""
+    observed = h*basis
+    norm = imbalance*basis
+    if not len(h) or not np.isfinite(observed+norm+uu1+uu2).all() or not np.isin(h, [-1, 1]).all():
+        raise ValueError("Invalid or empty helicity sample")
+    charge = (1+h*imbalance)/2
+
+    def nll(u1, u2, lu1):
+        uu = 1 + u1*uu1 + u2*uu2
+        num = uu + lu1*observed
+        den = uu + lu1*norm
+        # Check the measured helicity probability, as in the production fit.
+        if np.any(num <= 0) or np.any(den <= 0) or np.any(charge*num > den*(1+1e-10)):
+            return np.inf
+        return float(np.log(den).sum()-np.log(num).sum())
+    return nll
+
+
+def five_uu_fits(hydrogen, carbon, ammonia, auxiliary):
+    def single(terms):
+        return minimize(lambda *v: sum(term(*v) for term in terms), RATIOS, [0., 0., .05])
+
+    results = dict(hydrogen=single([hydrogen]), carbon=single(carbon), ammonia=single(ammonia))
+    names = RATIOS + tuple(k+"_C" for k in RATIOS) + tuple("f_"+p for p in auxiliary)
+    centers, errors = zip(*auxiliary.values())
+    fixed = [k for k, sigma in zip(names[6:], errors) if sigma == 0]
+    for key in ("nh3_c", "all_three"):
+        def objective(*params):
+            h, c, fs = params[:3], params[3:6], params[6:]
+            total = hydrogen(*h) if key == "all_three" else 0.
+            total += sum(term(*c) for term in carbon)
+            for term, f, center, sigma in zip(ammonia, fs, centers, errors):
+                total += term(*(f*x+(1-f)*y for x,y in zip(h,c)))
+                if sigma:
+                    total += .5*((f-center)/sigma)**2
+            return total
+        results[key] = minimize(objective, names, [0., 0., .05]*2 + list(centers), fixed)
+    return results
+
+
+def rgc_terms(sample, periods, beam, depol, stage=1):
     events, states = sample
     terms, counts = [], {}
     for i, p in enumerate(periods):
@@ -80,12 +124,18 @@ def rgc_terms(sample, periods, beam, depol):
         basis = beam[p]*np.sin(events["phi"][mask])
         if depol:
             basis *= events["rW"][mask]
-        terms.append(likelihood(events["helicity"][mask], basis, (qp-qm)/(qp+qm)))
+        inputs = events["helicity"][mask], basis, (qp-qm)/(qp+qm)
+        if stage == 2:
+            phi = events["phi"][mask]
+            terms.append(uu_likelihood(*inputs, events["rV"][mask]*np.cos(phi),
+                                       events["rB"][mask]*np.cos(2*phi)))
+        else:
+            terms.append(likelihood(*inputs))
         counts[p] = int(mask.sum())
     return terms, counts
 
 
-def hydrogen_term(inputs, b, depol):
+def hydrogen_term(inputs, b, depol, stage=1):
     files, records, sample = inputs
     sys.path.insert(0, str(HERE.parents[1]/"sigmaL_sigmaT"))
     from piplus_feasibility import exposure
@@ -100,19 +150,23 @@ def hydrogen_term(inputs, b, depol):
             if not depol:
                 rows["lu"] = np.sin(rows["phi"])
             basis, imbalance = exposure(rows, p, records)
-            terms.append(likelihood(rows["helicity"], basis, imbalance))
+            if stage == 2:
+                terms.append(uu_likelihood(rows["helicity"], basis, imbalance, rows["uu1"], rows["uu2"]))
+            else:
+                terms.append(likelihood(rows["helicity"], basis, imbalance))
             counts[p] += len(rows)
     if not terms:
         raise ValueError(f"No RGA events in bin {b}")
-    return lambda a: sum(term(a) for term in terms), counts
+    return lambda *v: sum(term(*v) for term in terms), counts
 
 
-def worker(b, nh3, carbon, rga, auxiliary, beam, depol):
+def worker(b, nh3, carbon, rga, auxiliary, beam, depol, stage=1):
     periods = tuple(auxiliary)
-    ammonia_terms, na = rgc_terms(nh3, periods, beam, depol)
-    carbon_terms, nc = rgc_terms(carbon, periods, beam, depol)
-    hydrogen, nh = hydrogen_term(rga, b, depol)
-    fits = five_fits(hydrogen, carbon_terms, ammonia_terms, auxiliary)
+    ammonia_terms, na = rgc_terms(nh3, periods, beam, depol, stage)
+    carbon_terms, nc = rgc_terms(carbon, periods, beam, depol, stage)
+    hydrogen, nh = hydrogen_term(rga, b, depol, stage)
+    fitter = five_uu_fits if stage == 2 else five_fits
+    fits = fitter(hydrogen, carbon_terms, ammonia_terms, auxiliary)
     return dict(bin_number=b, tprime=float(nh3[0]["minus_tprime"].mean()),
                 counts=dict(NH3=na, C=nc, H2=nh), dilution=auxiliary, fits=fits)
 
@@ -120,7 +174,7 @@ def worker(b, nh3, carbon, rga, auxiliary, beam, depol):
 def subset(sample, b):
     events, states = sample
     mask = events["bin_number"] == b
-    keys = ("period_index", "runnum", "phi", "rW", "helicity", "minus_tprime")
+    keys = ("period_index", "runnum", "phi", "rW", "rV", "rB", "helicity", "minus_tprime")
     return {k: events[k][mask] for k in keys}, states
 
 
@@ -154,12 +208,12 @@ def run(args, out):
         for b in bins:
             aux = {p: (dilution[p,b].value, dilution[p,b].stat_uncertainty) for p in prod.PERIODS}
             jobs[pool.submit(worker, b, subset(ammonia,b), subset(carbon,b), rga,
-                             aux, prod.BEAM_POLARIZATION, args.depol)] = b
+                             aux, prod.BEAM_POLARIZATION, args.depol, args.stage)] = b
         for job in as_completed(jobs):
             b = jobs[job]
             results[b] = job.result()
             print(f"[{len(results)}/24] finished bin {b}", flush=True)
-    return dict(bins=[results[b] for b in bins], depol=args.depol,
+    return dict(stage=args.stage, bins=[results[b] for b in bins], depol=args.depol,
                 calibration=bool(args.calibration), rga=identity, cuts=str(cut), dilution=str(src))
 
 
@@ -174,21 +228,25 @@ SERIES = [
     ("all_three", r"$p$ from all targets", "#252525", "v")]
 
 
-def plot_comparison(data, out):
+def plot_comparison(data, out, parameter="A"):
     rows = sorted(data["bins"], key=lambda r:r["bin_number"])
     if [r["bin_number"] for r in rows] != list(range(1,25)):
         raise ValueError("Expected bins 1 through 24")
     fits = [[r["fits"][s[0]] for s in SERIES] for r in rows]
     def column(k):
-        return np.array([[f[k]["A"] for f in group] for group in fits], float)
+        return np.array([[f[k][parameter] for f in group] for group in fits], float)
     values, errors = column("values"), column("errors")
-    if not all(f["valid"] and f["accurate_covariance"] for group in fits for f in group) or not (
-            np.isfinite(values).all() and np.isfinite(errors).all() and (errors > 0).all()):
-        raise ValueError("Review failed fits or missing uncertainties before plotting.")
+    good = np.array([[f["valid"] and f["accurate_covariance"] for f in group] for group in fits])
+    good &= np.isfinite(values) & np.isfinite(errors) & (errors > 0)
     means = values.mean(axis=1)
-    if np.any(means == 0):
-        raise ValueError("Zero mean. Ratios are undefined.")
-    ratios = values/means[:,None]
+    ratios = np.full_like(values, np.nan)
+    usable = good.all(axis=1) & (means != 0)
+    ratios[usable] = values[usable]/means[usable,None]
+    uu = parameter in ("u1", "u2")
+    ymax = LIMITS["UU" if uu else "LU"][1]
+    label = {"u1": r"$F_{UU}^{\cos\phi}/F_{UU}$", "u2": r"$F_{UU}^{\cos 2\phi}/F_{UU}$",
+             "lu1": r"$F_{LU}^{\sin\phi}/F_{UU}$", "A": r"$F_{LU}^{\sin\phi}/F_{UU}$"
+             if data["depol"] else r"$A_{LU}^{\sin\phi}$"}[parameter]
     x = np.array([r["tprime"] for r in rows])
     fig = plt.figure(figsize=(10.2,8.35))
     grid = fig.add_gridspec(2,2,left=.092,right=.982,bottom=.078,top=.914,
@@ -206,35 +264,45 @@ def plot_comparison(data, out):
             ax.set_axisbelow(True)
             ax.axhline(ref,color=".47",lw=.85,zorder=1)
         top.tick_params(labelbottom=False)
-        top.set_ylim(*LIMITS["LU"])
-        top.set_yticks(np.arange(-4,5)*.1)
+        top.set_ylim(-ymax,ymax)
+        top.set_yticks(np.linspace(-ymax,ymax,11 if uu else 9))
         top.set_title("$"+rf"{edges[j]:.2f}\leq x_B < {edges[j+1]:.2f}$",fontsize=13,pad=6)
-        top.set_ylabel(r"$F_{LU}^{\sin\phi}/F_{UU}$" if data["depol"] else r"$A_{LU}^{\sin\phi}$",fontsize=13)
-        low.set(ylim=(0,2.1),yticks=[0,.5,1,1.5,2])
+        top.set_ylabel(label, fontsize=13)
+        lo, hi = (-2,4) if uu else (0,2.1)
+        low.set(ylim=(lo,hi),yticks=[-2,0,1,2,4] if uu else [0,.5,1,1.5,2])
         low.set_ylabel(r"$R/\overline{R}$",fontsize=12)
         low.set_xlabel(r"$-t^{\prime}\ (\mathrm{GeV}^2)$",fontsize=12,labelpad=2)
         ix = np.arange(6*j,6*j+6)
         for k,(_,_,color,marker) in enumerate(SERIES):
             xx = x[ix]+(k-2)*.018
-            top.errorbar(xx, values[ix,k], yerr=errors[ix,k], fmt=marker,ms=5.1,
+            ok = good[ix,k]
+            top.plot(xx[~ok], values[ix,k][~ok], "x", color=color, ms=6)
+            top.errorbar(xx[ok], values[ix,k][ok], yerr=errors[ix,k][ok], fmt=marker,ms=5.1,
                          capsize=2, color=color, lw=1.1, mew=.85)
             yy = ratios[ix,k]
-            inside = (yy>=0)&(yy<=2.1)
+            inside = (yy>=lo)&(yy<=hi)
             low.plot(xx[inside], yy[inside], marker, ms=4.8, color=color)
             for u,v in zip(xx[~inside],yy[~inside]):
-                y = 1.84 if v>0 else .26
-                low.plot(u,y,"^" if v>0 else "v",ms=6,color=color)
+                if not np.isfinite(v):
+                    continue
+                y = hi-.12*(hi-lo) if v>hi else lo+.12*(hi-lo)
+                low.plot(u,y,"^" if v>hi else "v",ms=6,color=color)
                 low.annotate(f"{v:.2f}",(u,y),xytext=(-5,0),textcoords="offset points",
                              ha="right",va="center",color=color,fontsize=9,weight="bold")
     fig.legend(handles=[Line2D([],[],color=c,marker=m,ls="",ms=6,label=l)
                         for _,l,c,m in SERIES],loc="upper center",ncol=5,
                frameon=False,fontsize=12,handletextpad=.1,columnspacing=1.35)
-    fig.savefig(out/"comparison.png",dpi=320)
+    if not good.all():
+        fig.text(.5,.004,"× indicates a flagged fit. Ratios omitted where any fit is flagged.",ha="center",fontsize=9)
+    filename = "comparison.png" if parameter == "A" else f"comparison_{parameter}.png"
+    fig.savefig(out/filename,dpi=320)
     plt.close(fig)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stage", type=int, choices=(1,2), default=2,
+                        help="1: LU only. 2 (default): LU plus both UU cosine terms.")
     parser.add_argument("--workers", type=int, choices=range(1,11), default=8)
     parser.add_argument("--rga-dir", type=Path, default=Path("/scratch/thayward/piplus_feasibility/note"))
     parser.add_argument("--calibration", type=Path)
@@ -245,7 +313,10 @@ def main():
     parser.set_defaults(depol=True)
     parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args()
-    out = args.output_dir or HERE/"output"/"fit_comparison"/("stage_01" if args.depol else "stage_01_direct_bsa")
+    if not args.depol and args.stage != 1:
+        parser.error("--direct-bsa requires --stage 1")
+    folder = f"stage_{args.stage:02d}" if args.depol else "stage_01_direct_bsa"
+    out = args.output_dir or HERE/"output"/"fit_comparison"/folder
     out.mkdir(parents=True, exist_ok=True)
     import extract_structure_function_ratios as prod
     payload = run(args, out)
@@ -253,12 +324,14 @@ def main():
     rows = []
     for r in payload["bins"]:
         for model, fit in r["fits"].items():
-            rows.append(dict(bin_number=r["bin_number"], mean_minus_tprime=r["tprime"], model=model,
-                             observable="lu1" if payload["depol"] else "direct_bsa",
-                             amplitude=fit["values"]["A"], stat=fit["errors"]["A"],
-                             valid=fit["valid"], accurate_covariance=fit["accurate_covariance"]))
+            for k in (RATIOS if args.stage == 2 else ("A",)):
+                rows.append(dict(bin_number=r["bin_number"], mean_minus_tprime=r["tprime"], model=model,
+                                 observable=k if k != "A" else ("lu1" if args.depol else "direct_bsa"),
+                                 amplitude=fit["values"][k], stat=fit["errors"][k],
+                                 valid=fit["valid"], accurate_covariance=fit["accurate_covariance"]))
     pd.DataFrame(rows).to_csv(out/"results.csv", index=False)
-    plot_comparison(payload, out)
+    for k in (RATIOS if args.stage == 2 else ("A",)):
+        plot_comparison(payload, out, k)
     print(f"Results and comparison figure saved in {out}")
 
 
