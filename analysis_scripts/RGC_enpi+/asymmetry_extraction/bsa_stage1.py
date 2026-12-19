@@ -161,7 +161,6 @@ def run(args, out):
 
 def main():
     import json
-    from bsa_report import write_report
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workers", type=int, choices=range(1,11), default=8)
     parser.add_argument("--rga-dir", type=Path, default=Path("/scratch/thayward/piplus_feasibility/note"))
@@ -191,8 +190,11 @@ def main():
                              amplitude=fit["values"]["A"], stat=fit["errors"]["A"],
                              valid=fit["valid"], accurate_covariance=fit["accurate_covariance"]))
     pd.DataFrame(rows).to_csv(out/"stage_01.csv", index=False)
-    write_report(out)
-    print(out/"bsa_study.pdf")
+    if args.report_only:
+        from bsa_report import write_report
+        write_report(out)
+    else:
+        print(f"Results saved in {out}. Run bsa_report.py on the local copy.")
 
 
 if __name__ == "__main__":
