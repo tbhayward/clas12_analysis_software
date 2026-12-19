@@ -4,6 +4,10 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 import sys
 
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
 import numpy as np
 import pandas as pd
 from iminuit import Minuit
@@ -159,8 +163,77 @@ def run(args, out):
                 calibration=bool(args.calibration), rga=identity, cuts=str(cut), dilution=str(src))
 
 
+LIMITS = {"UU": (-1,1), "LL": (-1,1), "LU": (-.4,.4), "UL": (-.4,.4)}
+
+
+SERIES = [
+    ("hydrogen", r"$\mathrm{H}_2$", "#0072B2", "o"),
+    ("carbon", "C", "#D55E00", "s"),
+    ("ammonia", r"$\mathrm{NH}_3$", "#009E73", "^"),
+    ("nh3_c", r"$p$ from $\mathrm{NH}_3+\mathrm{C}$", "#CC79A7", "D"),
+    ("all_three", r"$p$ from all targets", "#252525", "v")]
+
+
+def plot_comparison(data, out):
+    rows = sorted(data["bins"], key=lambda r:r["bin_number"])
+    if [r["bin_number"] for r in rows] != list(range(1,25)):
+        raise ValueError("Expected bins 1 through 24")
+    fits = [[r["fits"][s[0]] for s in SERIES] for r in rows]
+    def column(k):
+        return np.array([[f[k]["A"] for f in group] for group in fits], float)
+    values, errors = column("values"), column("errors")
+    if not all(f["valid"] and f["accurate_covariance"] for group in fits for f in group) or not (
+            np.isfinite(values).all() and np.isfinite(errors).all() and (errors > 0).all()):
+        raise ValueError("Review failed fits or missing uncertainties before plotting.")
+    means = values.mean(axis=1)
+    if np.any(means == 0):
+        raise ValueError("Zero mean. Ratios are undefined.")
+    ratios = values/means[:,None]
+    x = np.array([r["tprime"] for r in rows])
+    fig = plt.figure(figsize=(10.2,8.35))
+    grid = fig.add_gridspec(2,2,left=.092,right=.982,bottom=.078,top=.914,
+                            hspace=.35,wspace=.24)
+    edges = [.10,.25,.35,.45,.60]
+    for j in range(4):
+        sub = grid[j//2,j%2].subgridspec(2,1,height_ratios=[2.5,1],hspace=.085)
+        top = fig.add_subplot(sub[0])
+        low = fig.add_subplot(sub[1],sharex=top)
+        for ax,ref in [(top,0),(low,1)]:
+            ax.set_xlim(0,1.2)
+            ax.set_xticks(np.linspace(0,1.2,7))
+            ax.tick_params(direction="in",top=True,right=True,labelsize=10,length=3)
+            ax.grid(color=".91",linewidth=.55)
+            ax.set_axisbelow(True)
+            ax.axhline(ref,color=".47",lw=.85,zorder=1)
+        top.tick_params(labelbottom=False)
+        top.set_ylim(*LIMITS["LU"])
+        top.set_yticks(np.arange(-4,5)*.1)
+        top.set_title("$"+rf"{edges[j]:.2f}\leq x_B < {edges[j+1]:.2f}$",fontsize=13,pad=6)
+        top.set_ylabel(r"$F_{LU}^{\sin\phi}/F_{UU}$" if data["depol"] else r"$A_{LU}^{\sin\phi}$",fontsize=13)
+        low.set(ylim=(0,2.1),yticks=[0,.5,1,1.5,2])
+        low.set_ylabel(r"$R/\overline{R}$",fontsize=12)
+        low.set_xlabel(r"$-t^{\prime}\ (\mathrm{GeV}^2)$",fontsize=12,labelpad=2)
+        ix = np.arange(6*j,6*j+6)
+        for k,(_,_,color,marker) in enumerate(SERIES):
+            xx = x[ix]+(k-2)*.018
+            top.errorbar(xx, values[ix,k], yerr=errors[ix,k], fmt=marker,ms=5.1,
+                         capsize=2, color=color, lw=1.1, mew=.85)
+            yy = ratios[ix,k]
+            inside = (yy>=0)&(yy<=2.1)
+            low.plot(xx[inside], yy[inside], marker, ms=4.8, color=color)
+            for u,v in zip(xx[~inside],yy[~inside]):
+                y = 1.84 if v>0 else .26
+                low.plot(u,y,"^" if v>0 else "v",ms=6,color=color)
+                low.annotate(f"{v:.2f}",(u,y),xytext=(-5,0),textcoords="offset points",
+                             ha="right",va="center",color=color,fontsize=9,weight="bold")
+    fig.legend(handles=[Line2D([],[],color=c,marker=m,ls="",ms=6,label=l)
+                        for _,l,c,m in SERIES],loc="upper center",ncol=5,
+               frameon=False,fontsize=12,handletextpad=.1,columnspacing=1.35)
+    fig.savefig(out/"comparison.png",dpi=320)
+    plt.close(fig)
+
+
 def main():
-    import json
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workers", type=int, choices=range(1,11), default=8)
     parser.add_argument("--rga-dir", type=Path, default=Path("/scratch/thayward/piplus_feasibility/note"))
@@ -171,17 +244,12 @@ def main():
                       help="Fit the direct sine amplitude without DepW/DepA")
     parser.set_defaults(depol=True)
     parser.add_argument("--output-dir", type=Path)
-    parser.add_argument("--report-only", action="store_true")
     args = parser.parse_args()
-    out = args.output_dir or HERE/"output"/("bsa_depol" if args.depol else "bsa_study")
+    out = args.output_dir or HERE/"output"/"fit_comparison"/("stage_01" if args.depol else "stage_01_direct_bsa")
     out.mkdir(parents=True, exist_ok=True)
-    path = out/"stage_01.json"
-    if args.report_only:
-        payload = json.loads(path.read_text())
-    else:
-        import extract_structure_function_ratios as prod
-        payload = run(args, out)
-        prod.write_json(path, payload)
+    import extract_structure_function_ratios as prod
+    payload = run(args, out)
+    prod.write_json(out/"results.json", payload)
     rows = []
     for r in payload["bins"]:
         for model, fit in r["fits"].items():
@@ -189,12 +257,9 @@ def main():
                              observable="lu1" if payload["depol"] else "direct_bsa",
                              amplitude=fit["values"]["A"], stat=fit["errors"]["A"],
                              valid=fit["valid"], accurate_covariance=fit["accurate_covariance"]))
-    pd.DataFrame(rows).to_csv(out/"stage_01.csv", index=False)
-    if args.report_only:
-        from bsa_report import write_report
-        write_report(out)
-    else:
-        print(f"Results saved in {out}. Run bsa_report.py on the local copy.")
+    pd.DataFrame(rows).to_csv(out/"results.csv", index=False)
+    plot_comparison(payload, out)
+    print(f"Results and comparison figure saved in {out}")
 
 
 if __name__ == "__main__":

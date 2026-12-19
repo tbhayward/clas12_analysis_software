@@ -1,9 +1,7 @@
-"""Known-amplitude tests. Running directly also writes a separate synthetic preview."""
-import json
-from pathlib import Path
+"""Known-amplitude tests for the five beam-spin fits."""
 import unittest
 import numpy as np
-from bsa_stage1 import likelihood, five_fits
+from fit_comparison import likelihood, five_fits
 
 
 def toy(b):
@@ -34,9 +32,4 @@ class TestBeam(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    from bsa_report import write_report
-    out = Path("output/bsa_synthetic")
-    out.mkdir(exist_ok=True, parents=True)
-    (out/"stage_01.json").write_text(json.dumps(dict(demo=True, depol=False,
-        bins=[toy(b) for b in range(1,25)])))
-    write_report(out)
+    unittest.main()
