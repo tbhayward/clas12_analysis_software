@@ -40,6 +40,32 @@ class TestBeam(unittest.TestCase):
         for a in [-.2, 0, .13]:
             self.assertAlmostEqual(first(a), second(0, 0, a))
 
+    def test_recovery_starts_and_nested_nll(self):
+        phi = np.arange(1, 25)*np.pi/13
+        beam = .55*np.sin(phi)
+        v, d = 1.2*np.cos(phi), .65*np.cos(2*phi)
+        def term(r):
+            prob = .5*(1+beam*r[2]/(1+v*r[0]+d*r[1]))
+            def nll(a,b,c):
+                ratio = beam*c/(1+v*a+d*b)
+                if np.any(abs(ratio)>=1):
+                    return np.inf
+                return -1000*np.sum(prob*np.log1p(ratio)+(1-prob)*np.log1p(-ratio))
+            return nll
+        h,c = np.array([-.12,.15,.25]), np.array([.19,-.24,.17])
+        aux = dict(a=(.3,.015),b=(.35,.01),c=(.4,.02))
+        ammonia = [term(f*h+(1-f)*c) for f,sigma in aux.values()]
+        fits = five_uu_fits(term(h),[term(c)]*3,ammonia,aux,recovery=True)
+        for key,fit in fits.items():
+            self.assertEqual(len(fit['trials']),6)
+            self.assertTrue(fit['valid'] and fit['accurate_covariance'],key)
+            self.assertGreaterEqual(fit['nll_improvement'],-.001)
+            self.assertEqual(fit['nested']['values']['u2'],0.)
+            if key != 'ammonia':
+                np.testing.assert_allclose([fit['values'][k] for k in RATIOS],
+                                           c if key=='carbon' else h,atol=.01)
+        self.assertEqual(len(fits['all_three']['correlation']),9)
+
     def test_three_ratio_recovery(self):
         phi = (np.arange(12)+.5)*np.pi/6
         v, d, w = 1.4*np.cos(phi), .7*np.cos(2*phi), .6*np.sin(phi)

@@ -89,9 +89,84 @@ def uu_likelihood(h, basis, imbalance, uu1, uu2):
     return nll
 
 
-def five_uu_fits(hydrogen, carbon, ammonia, auxiliary):
+def recovery_attempt(fn, names, start, fixed=()):
+    """One unbounded start. Record both sides of any numerical recovery."""
+    m = Minuit(fn, *start, name=names)
+    m.errordef = Minuit.LIKELIHOOD
+    for name in fixed:
+        m.fixed[name] = True
+    history = []
+
+    def record(method):
+        history.append(dict(method=method, values=m.values.to_dict(), nll=m.fval,
+                            valid=m.valid, edm=m.fmin.edm, nfcn=m.nfcn,
+                            at_call_limit=m.fmin.has_reached_call_limit))
+
+    m.migrad(ncall=12000, iterate=1)
+    record("migrad")
+    if m.valid:
+        m.hesse()
+        record("hesse")
+    if not (m.valid and m.accurate):
+        if not np.isfinite(m.fval) or not np.isfinite(list(m.values)).all():
+            m.values[:] = start
+        m.simplex(ncall=8000)
+        record("simplex")
+        m.strategy = 2
+        m.migrad(ncall=30000)
+        record("migrad_strategy_2")
+        m.hesse()
+        record("hesse")
+    return dict(start=dict(zip(names,start)), values=m.values.to_dict(), errors=m.errors.to_dict(),
+                order=list(names), valid=m.valid, accurate_covariance=m.accurate,
+                minimum_nll=m.fval, edm=m.fmin.edm, edm_goal=m.fmin.edm_goal,
+                nfcn=m.nfcn, history=history, hesse_failed=m.fmin.hesse_failed,
+                covariance=None if m.covariance is None else np.asarray(m.covariance).tolist(),
+                correlation=None if m.covariance is None else np.asarray(m.covariance.correlation()).tolist())
+
+
+def recover(fn, names, original, fixed=(), seed=None):
+    # Refit the nested Stage 1 model on precisely the same events. Its NLL is
+    # directly comparable because both stages drop the same exposure constant.
+    cosines = [n for n in names if n.startswith(("u1", "u2"))]
+    nested = recovery_attempt(fn, names, original if seed is None else seed, list(fixed)+cosines)
+    base = nested["values"]
+    if not np.isfinite(nested["minimum_nll"]):
+        base = dict(zip(names, original))
+    starts = [original]
+    for i,(x,y) in enumerate(((0.,0.),(.2,.2),(.2,-.2),(-.2,.2),(-.2,-.2))):
+        # Probe both common and opposing changes to the two components.
+        sign = -1 if i in (2,3) else 1
+        start = dict(base, u1=x, u2=y, u1_C=sign*x, u2_C=sign*y)
+        starts.append([start[k] for k in names])
+    trials = [recovery_attempt(fn, names, start, fixed) for start in starts]
+    def rank(t):
+        val = t["minimum_nll"]
+        if not np.isfinite(val):
+            return (3, np.inf)
+        return (0 if t["valid"] and t["accurate_covariance"] else 1 if t["valid"] else 2, val)
+    best = min(trials, key=rank)
+    value = best["minimum_nll"]
+    delta = nested["minimum_nll"] - value
+    flags = []
+    if rank(best)[0] != 0:
+        flags.append("fit_or_covariance")
+    if not nested["valid"] or not np.isfinite(delta):
+        flags.append("invalid_baseline")
+    elif delta < -1.e-3:
+        flags.append("above_stage_1")
+    if any(t["minimum_nll"] < value-.001 for t in trials):
+        flags.append("lower_unreliable_minimum")
+    if any(rank(t)[0] == 0 and t["minimum_nll"] > value+.01 for t in trials):
+        flags.append("different_minima")
+    return dict(best, nested=nested, trials=trials, warnings=flags, nll_improvement=delta,
+                selected_start=next(i for i,t in enumerate(trials) if t is best))
+
+
+def five_uu_fits(hydrogen, carbon, ammonia, auxiliary, recovery=False):
+    optimizer = recover if recovery else minimize
     def single(terms):
-        return minimize(lambda *v: sum(term(*v) for term in terms), RATIOS, [0., 0., .05])
+        return optimizer(lambda *v: sum(term(*v) for term in terms), RATIOS, [0., 0., .05])
 
     results = dict(hydrogen=single([hydrogen]), carbon=single(carbon), ammonia=single(ammonia))
     names = RATIOS + tuple(k+"_C" for k in RATIOS) + tuple("f_"+p for p in auxiliary)
@@ -107,7 +182,16 @@ def five_uu_fits(hydrogen, carbon, ammonia, auxiliary):
                 if sigma:
                     total += .5*((f-center)/sigma)**2
             return total
-        results[key] = minimize(objective, names, [0., 0., .05]*2 + list(centers), fixed)
+        original = [0., 0., .05]*2 + list(centers)
+        if recovery:
+            seed = original.copy()
+            for ix, target in ((2, "hydrogen"), (5, "carbon")):
+                baseline = results[target]["nested"]
+                if baseline["valid"]:
+                    seed[ix] = baseline["values"]["lu1"]
+            results[key] = recover(objective, names, original, fixed, seed)
+        else:
+            results[key] = minimize(objective, names, original, fixed)
     return results
 
 
@@ -125,7 +209,7 @@ def rgc_terms(sample, periods, beam, depol, stage=1):
         if depol:
             basis *= events["rW"][mask]
         inputs = events["helicity"][mask], basis, (qp-qm)/(qp+qm)
-        if stage == 2:
+        if stage != 1:
             phi = events["phi"][mask]
             terms.append(uu_likelihood(*inputs, events["rV"][mask]*np.cos(phi),
                                        events["rB"][mask]*np.cos(2*phi)))
@@ -150,7 +234,7 @@ def hydrogen_term(inputs, b, depol, stage=1):
             if not depol:
                 rows["lu"] = np.sin(rows["phi"])
             basis, imbalance = exposure(rows, p, records)
-            if stage == 2:
+            if stage != 1:
                 terms.append(uu_likelihood(rows["helicity"], basis, imbalance, rows["uu1"], rows["uu2"]))
             else:
                 terms.append(likelihood(rows["helicity"], basis, imbalance))
@@ -165,8 +249,8 @@ def worker(b, nh3, carbon, rga, auxiliary, beam, depol, stage=1):
     ammonia_terms, na = rgc_terms(nh3, periods, beam, depol, stage)
     carbon_terms, nc = rgc_terms(carbon, periods, beam, depol, stage)
     hydrogen, nh = hydrogen_term(rga, b, depol, stage)
-    fitter = five_uu_fits if stage == 2 else five_fits
-    fits = fitter(hydrogen, carbon_terms, ammonia_terms, auxiliary)
+    inputs = hydrogen, carbon_terms, ammonia_terms, auxiliary
+    fits = five_fits(*inputs) if stage == 1 else five_uu_fits(*inputs, recovery=stage=="2b")
     return dict(bin_number=b, tprime=float(nh3[0]["minus_tprime"].mean()),
                 counts=dict(NH3=na, C=nc, H2=nh), dilution=auxiliary, fits=fits)
 
@@ -212,6 +296,11 @@ def run(args, out):
         for job in as_completed(jobs):
             b = jobs[job]
             results[b] = job.result()
+            if args.stage == "2b":
+                prod.write_json(out/f"bin_{b:02d}.json", results[b])
+                for model, fit in results[b]["fits"].items():
+                    if fit["warnings"]:
+                        print(f"Bin {b} {model}: {fit['warnings']}", flush=True)
             print(f"[{len(results)}/24] finished bin {b}", flush=True)
     return dict(stage=args.stage, bins=[results[b] for b in bins], depol=args.depol,
                 calibration=bool(args.calibration), rga=identity, cuts=str(cut), dilution=str(src))
@@ -237,6 +326,9 @@ def plot_comparison(data, out, parameter="A"):
         return np.array([[f[k][parameter] for f in group] for group in fits], float)
     values, errors = column("values"), column("errors")
     good = np.array([[f["valid"] and f["accurate_covariance"] for f in group] for group in fits])
+    if data.get("stage") == "2b":
+        good &= np.array([[not set(f["warnings"]).intersection(
+            {"above_stage_1","lower_unreliable_minimum","invalid_baseline"}) for f in group] for group in fits])
     good &= np.isfinite(values) & np.isfinite(errors) & (errors > 0)
     means = values.mean(axis=1)
     ratios = np.full_like(values, np.nan)
@@ -301,8 +393,8 @@ def plot_comparison(data, out, parameter="A"):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", type=int, choices=(1,2), default=2,
-                        help="1: LU only. 2 (default): LU plus both UU cosine terms.")
+    parser.add_argument("--stage", choices=("1","2","2b"), default="2b",
+                        help="1: LU only. 2: LU and both UU terms. 2b (default): same fit with recovery.")
     parser.add_argument("--workers", type=int, choices=range(1,11), default=8)
     parser.add_argument("--rga-dir", type=Path, default=Path("/scratch/thayward/piplus_feasibility/note"))
     parser.add_argument("--calibration", type=Path)
@@ -313,9 +405,13 @@ def main():
     parser.set_defaults(depol=True)
     parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args()
+    if args.stage != "2b":
+        args.stage = int(args.stage)
     if not args.depol and args.stage != 1:
         parser.error("--direct-bsa requires --stage 1")
-    folder = f"stage_{args.stage:02d}" if args.depol else "stage_01_direct_bsa"
+    folder = "stage_02b" if args.stage == "2b" else f"stage_{args.stage:02d}"
+    if not args.depol:
+        folder = "stage_01_direct_bsa"
     out = args.output_dir or HERE/"output"/"fit_comparison"/folder
     out.mkdir(parents=True, exist_ok=True)
     import extract_structure_function_ratios as prod
@@ -324,13 +420,16 @@ def main():
     rows = []
     for r in payload["bins"]:
         for model, fit in r["fits"].items():
-            for k in (RATIOS if args.stage == 2 else ("A",)):
+            for k in (RATIOS if args.stage != 1 else ("A",)):
                 rows.append(dict(bin_number=r["bin_number"], mean_minus_tprime=r["tprime"], model=model,
                                  observable=k if k != "A" else ("lu1" if args.depol else "direct_bsa"),
                                  amplitude=fit["values"][k], stat=fit["errors"][k],
                                  valid=fit["valid"], accurate_covariance=fit["accurate_covariance"]))
+                if args.stage == "2b":
+                    rows[-1].update(nll=fit["minimum_nll"], stage_1_nll=fit["nested"]["minimum_nll"],
+                                    improvement=fit["nll_improvement"], warnings=",".join(fit["warnings"]))
     pd.DataFrame(rows).to_csv(out/"results.csv", index=False)
-    for k in (RATIOS if args.stage == 2 else ("A",)):
+    for k in (RATIOS if args.stage != 1 else ("A",)):
         plot_comparison(payload, out, k)
     print(f"Results and comparison figure saved in {out}")
 
