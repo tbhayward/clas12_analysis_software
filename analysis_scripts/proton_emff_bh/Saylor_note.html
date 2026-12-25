@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Reflected azimuths in the Hirlinger Saylor et al. proton cross sections</title>
+<style>
+@page{size:letter;margin:.68in}
+*{box-sizing:border-box}body{margin:3em auto;padding:0 5%;max-width:810px;color:#193145;font:16px/1.45 -apple-system,BlinkMacSystemFont,Arial,sans-serif}
+header{border-top:5px solid #126861;padding:1em 0 .3em;font-size:.76em;letter-spacing:.11em;font-weight:700;color:#126861}
+h1{font-size:1.8em;line-height:1.12;margin:.35em 0 .6em}h2{font-size:1.07em;margin:1.25em 0 .2em;color:#126861}
+p{margin:.38em 0 .7em}table{width:100%;border-collapse:collapse;font-size:.89em;font-variant-numeric:tabular-nums}
+th,td{padding:.45em;text-align:right;border-bottom:1px solid #c6d6dc}th{background:#eaf2f3}small{display:block;margin-top:.65em;font-size:.82em;color:#43596a}
+.lead{font-size:1.08em}footer{border-top:1px solid #c6d6dc;margin-top:1.2em;padding-top:.8em;color:#43596a;font-size:.83em}
+@media print{body{margin:0;padding:0;font-size:10.6pt}h2{margin-top:1em}table{break-inside:avoid}}
+</style>
+<header>CLAS &nbsp; / &nbsp; PRELIMINARY ANALYSIS NOTE &nbsp; · &nbsp; FOR VOLKER BURKERT</header>
+<h1>Reflected azimuths in the Hirlinger Saylor et al. (2018) unpolarized cross sections</h1>
+<p class="lead"><strong>In 52 of 70 matched pairs, both measured cross sections lie on the same side of the prediction.</strong> The disagreement often persists when the azimuth is reflected. Its direction changes between kinematic settings.</p>
+<h2>How the comparison works</h2>
+<p>We fitted the proton electric and magnetic form factors to five other experiments, excluding Saylor. We used those fits to predict the Bethe–Heitler (BH) cross section at each Saylor point. The test uses 142 points with |t| ≥ 0.343 GeV² and a predicted net DVCS plus interference contribution within 5% of the total (KM15 with Kelly). We paired Trento angles φ and 360° − φ at identical reported x<sub>B</sub>, Q² and |t|. Two points had no partner.</p>
+<p>With the form factors fixed, we allowed one common normalization adjustment with a 5% Gaussian prior. The preferred theory multipliers were 1.114 and 1.115 for the two fits. The root-mean-square standardized residuals after that adjustment were 1.57 and 1.53.</p>
+<h2>Two examples from the retained sample</h2>
+<table><thead><tr><th>x<sub>B</sub></th><th>Q²</th><th>|t|</th><th>φ pair</th><th>Data / scaled BH</th><th>Residuals</th></tr></thead>
+<tbody><tr><td>0.400</td><td>3.226</td><td>0.611</td><td>22.4°, 337.6°</td><td>1.408, 1.324</td><td>+3.49, +3.14</td></tr>
+<tr><td>0.463</td><td>3.811</td><td>0.456</td><td>22.3°, 337.7°</td><td>0.567, 0.727</td><td>−6.13, −4.02</td></tr></tbody></table>
+<small>Q² and |t| in GeV². Each pair is listed in angular order. Examples use the electric inverse cubic and magnetic generalized pole fit (IP3/P-pole). The second fit uses IP2/CF2.</small>
+<h2>Is the discrepancy shared within a pair?</h2>
+<p>For each pair, we added the two standardized residuals and divided by √2 to measure their shared displacement. We also subtracted them and divided by √2 to measure their difference. The RMS of the sum was <strong>1.99</strong>, compared with <strong>0.98</strong> for the difference. The second fit gave 1.93 and 0.99, with the same count of 52 pairs.</p>
+<p>Shared experimental effects, imperfect BH predictions and residual DVCS or interference can all produce this pattern. The comparison alone cannot identify the cause. A useful next check is to compare bin averaging, acceptance and correlated corrections at the two settings above.</p>
+<h2>A separate low-|t| check</h2>
+<p>The pair at x<sub>B</sub> = 0.304, Q² = 2.653 GeV², |t| = 0.342 GeV² and φ = 51.9°, 308.1° falls below the cut. Its measured cross sections are about 7.5 and 8.9 times the unscaled Kelly BH prediction. It is worth checking the original table and bin definitions separately. This pair contributes to neither the 70-pair count nor the residuals above.</p>
+<footer><a href="https://doi.org/10.1103/PhysRevC.98.045203">N. Hirlinger Saylor et al., Phys. Rev. C 98, 045203 (2018)</a>. Residuals use data minus scaled BH divided by the point uncertainty, with the correlated normalization treated separately and a 5% allowance added in quadrature. The calculation omits uncertainty in the predicted shapes. Shared uncertainties and the fitted scale preclude a simple independent-pair significance test.</footer></html>

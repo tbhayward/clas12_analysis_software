@@ -20,6 +20,22 @@ def toy(b):
 
 
 class TestBeam(unittest.TestCase):
+    def test_profiles(self):
+        from fit_comparison import profile_fit
+        # Known correlated quadratic. Both nuisance coefficients must move.
+        def objective(u1, u2, lu1):
+            return .5*((u1-.2)**2 + (u2+u1+.1)**2 + (lu1-u2-.4)**2)
+        result = profile_fit(objective, {"u1":.37,"u2":-.46}, [-.5,0.,.5])
+        self.assertTrue(result["reference_valid"])
+        for k, points in result["profiles"].items():
+            self.assertIn(result["nominal"][k], [p["value"] for p in points])
+            for p in points:
+                x = p["value"]
+                self.assertTrue(p["valid"])
+                self.assertAlmostEqual(p["values"][k],x)
+                self.assertAlmostEqual(p["two_delta_nll"],
+                                       (x-.2)**2 if k=="u1" else .5*(x+.3)**2,places=4)
+
     def test_exposure(self):
         term = likelihood(np.array([1,-1]),np.array([.8,.8]),np.array([.5,.5]))
         self.assertAlmostEqual(term(.25),np.log(1.1**2/(1.2*.8)))

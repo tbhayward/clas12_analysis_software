@@ -262,6 +262,143 @@ def subset(sample, b):
     return {k: events[k][mask] for k in keys}, states
 
 
+PROFILE_BINS = (1, 5, 6, 12, 18, 19)
+
+
+def scan_axis(fn, fit, key, nominal, grid):
+    """Walk outwards from the optimum, also restarting each point independently."""
+    center = fit["values"][key]
+    points = []
+    values = sorted(set([*map(float, grid), center, nominal, 0.]))
+    for side in ([v for v in values if v >= center], [v for v in reversed(values) if v < center]):
+        warm = fit["values"]
+        for value in side:
+            trials = []
+            for seed in (warm, fit["nested"]["values"], fit["values"],
+                         dict(u1=0., u2=.5 if key=="u1" else 0., lu1=0.)):
+                start = [value if k == key else seed[k] for k in RATIOS]
+                if any(list(t["start"].values()) == start for t in trials):
+                    continue
+                if not np.isfinite(fn(*start)):
+                    continue
+                trial = recovery_attempt(fn, RATIOS, start, (key,))
+                trials.append(trial)
+                if sum(t["valid"] and t["accurate_covariance"] for t in trials) >= 2:
+                    break
+            valid = [t for t in trials if t["valid"] and t["accurate_covariance"]
+                     and np.isfinite(t["minimum_nll"])]
+            point = dict(value=value, valid=False, trials=trials, two_delta_nll=None,
+                         status="failed" if trials else "no_finite_start")
+            if valid:
+                best = min(valid, key=lambda t:t["minimum_nll"])
+                nll = best["minimum_nll"]
+                warm = best["values"]
+                lower = any(t["minimum_nll"] < nll-.001 for t in trials)
+                point.update(valid=not lower, status="lower_failed_trial" if lower else "ok",
+                             minimum_nll=nll, values=warm,
+                             different_minima=any(t["minimum_nll"] > nll+.01 for t in valid))
+            points.append(point)
+    return sorted(points, key=lambda p:p["value"])
+
+
+def profile_fit(fn, nominal, grid):
+    fit = recover(fn, RATIOS, [0.,0.,.05])
+    scans = {k: scan_axis(fn, fit, k, nominal[k], grid) for k in RATIOS[:2]}
+    # A constrained point below the global minimum is a new starting point,
+    # never a reason to clip a negative likelihood difference to zero.
+    feasible = [p for scan in scans.values() for p in scan if "minimum_nll" in p]
+    best = fit
+    retry = None
+    if feasible:
+        low = min(feasible, key=lambda p:p["minimum_nll"])
+        if low["minimum_nll"] < fit["minimum_nll"]-.001:
+            retry = recovery_attempt(fn, RATIOS, [low["values"][k] for k in RATIOS])
+            if retry["valid"] and retry["accurate_covariance"] and retry["minimum_nll"] < fit["minimum_nll"]:
+                best = retry
+    reliable = (best["valid"] and best["accurate_covariance"] and np.isfinite(best["minimum_nll"])
+                and not any(p["minimum_nll"] < best["minimum_nll"]-.001 for p in feasible)
+                and not any(t["minimum_nll"] < best["minimum_nll"]-.001 for t in fit["trials"])
+                and fit["nested"]["minimum_nll"] >= best["minimum_nll"]-.001)
+    for point in feasible:
+        if reliable and point["valid"]:
+            point["two_delta_nll"] = 2*(point["minimum_nll"]-best["minimum_nll"])
+    return dict(initial_fit=fit, retry=retry, reference_valid=bool(reliable),
+                minimum_nll=best["minimum_nll"], values=best["values"], errors=best["errors"],
+                nominal=nominal, profiles=scans)
+
+
+def profile_worker(b, model, sample, nominal, npoints):
+    if model == "hydrogen":
+        fn, counts = hydrogen_term(sample, b, True, 2)
+    else:
+        import extract_structure_function_ratios as prod
+        terms, counts = rgc_terms(sample, prod.PERIODS, prod.BEAM_POLARIZATION, True, 2)
+        def fn(*v):
+            return sum(term(*v) for term in terms)
+    result = profile_fit(fn, nominal, np.linspace(-1.,1.,npoints))
+    return dict(result, bin_number=b, model=model, counts=counts)
+
+
+def run_profiles(args, out, ammonia, rga, bins):
+    # Exported from unpolarized_validation/checkpoints/bin_XX.json. Empty
+    # likelihood fields are invalid points, retained as gaps in each curve.
+    ref = pd.read_csv(HERE/"approved_uu_profiles.csv", float_precision="round_trip")
+    results = []
+    with ProcessPoolExecutor(max_workers=args.workers) as pool:
+        jobs = []
+        for b in bins:
+            nominal = {k:float(ref.loc[(ref.bin_number==b)&(ref.parameter==k),"nominal"].iloc[0])
+                       for k in RATIOS[:2]}
+            for model, sample in (("hydrogen",rga), ("ammonia",subset(ammonia,b))):
+                jobs.append(pool.submit(profile_worker,b,model,sample,nominal,args.profile_points))
+        for job in as_completed(jobs):
+            r = job.result()
+            results.append(r)
+            import extract_structure_function_ratios as prod
+            prod.write_json(out/f"bin_{r['bin_number']:02d}_{r['model']}.json",r)
+            print(f"[{len(results)}/{len(jobs)}] {r['model']} bin {r['bin_number']} "
+                  f"reference valid={r['reference_valid']}",flush=True)
+    return dict(stage="2c", scans=sorted(results,key=lambda r:(r["bin_number"],r["model"])),
+                approved=ref.to_dict("records"))
+
+
+def profile_outputs(payload, out):
+    ref = pd.DataFrame(payload["approved"])
+    rows = []
+    for r in payload["scans"]:
+        for k,points in r["profiles"].items():
+            for p in points:
+                rows.append(dict(bin_number=r["bin_number"],model=r["model"],parameter=k,
+                                 value=p["value"],two_delta_nll=p["two_delta_nll"],
+                                 status=p["status"],reference_valid=r["reference_valid"],
+                                 at_nominal=p["value"]==r["nominal"][k],at_zero=p["value"]==0.,
+                                 best_fit=r["values"][k],hesse_error=r["errors"][k],
+                                 **p.get("values",{})))
+    df = pd.DataFrame(rows)
+    df.to_csv(out/"results.csv",index=False)
+    df[df.at_nominal|df.at_zero].to_csv(out/"profile_checks.csv", index=False)
+    for k, label in zip(RATIOS, (r"$F_{UU}^{\cos\phi}/F_{UU}$",r"$F_{UU}^{\cos 2\phi}/F_{UU}$")):
+        fig, axes = plt.subplots(2,3,figsize=(13,7),sharex=True,sharey=True)
+        for b,ax in zip(PROFILE_BINS,axes.flat):
+            old = ref[(ref.bin_number==b)&(ref.parameter==k)]
+            ax.set_title(f"Bin {b}")
+            ax.axvline(old.nominal.iloc[0],color=".5",ls=":",lw=1)
+            for y in (1.,3.84):
+                ax.axhline(y,color=".68",lw=.9,ls="--")
+            for model,name,color in (("hydrogen","RGA H₂","#0072B2"),("ammonia","RGC NH₃","#D55E00"),
+                                     ("nominal","Approved RGC (seven ratios)","black")):
+                s = old if model=="nominal" else df[(df.bin_number==b)&(df.parameter==k)&(df.model==model)]
+                ax.plot(s.value,s.two_delta_nll,".-",color=color,label=name,lw=1.3,ms=3)
+            ax.set(xlim=(-1,1),ylim=(-.15,10))
+            ax.tick_params(direction="in",top=True,right=True)
+        fig.legend(*axes.flat[0].get_legend_handles_labels(),ncol=3,loc="upper center",frameon=False)
+        fig.supxlabel(label)
+        fig.supylabel(r"$2\Delta\mathrm{NLL}$")
+        fig.tight_layout(rect=(.02,.035,1,.93))
+        fig.savefig(out/f"profile_{k}.png",dpi=200)
+        plt.close(fig)
+
+
 def run(args, out):
     import extract_structure_function_ratios as prod
     import extract_structure_function_ratios_carbon_subtracted as companion
@@ -270,7 +407,7 @@ def run(args, out):
     prod.validate_dilution_cut_source(src, cut)
     cuts = prod.load_channel_cuts(cut, cut_label="nominal")
     dilution = prod.load_dilution_factors(src, cut_label="nominal")
-    bins = range(1, prod.NUMBER_OF_BINS+1)
+    bins = PROFILE_BINS if args.stage == "2c" else range(1, prod.NUMBER_OF_BINS+1)
     rga, identity = companion.rga_inputs(args.rga_dir.resolve(), args.calibration, bins, "inbending")
 
     def sample(target, records):
@@ -285,6 +422,8 @@ def run(args, out):
 
     info = HERE/prod.DEFAULT_RUN_INFO_CSV
     ammonia = sample("NH3", prod.parse_run_info_csv(info))
+    if args.stage == "2c":
+        return dict(run_profiles(args,out,ammonia,rga,bins), rga=identity, cuts=str(cut))
     carbon = sample("C", companion.carbon_records(info))
     results = {}
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
@@ -393,8 +532,9 @@ def plot_comparison(data, out, parameter="A"):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", choices=("1","2","2b"), default="2b",
-                        help="1: LU only. 2: LU and both UU terms. 2b (default): same fit with recovery.")
+    parser.add_argument("--stage", choices=("1","2","2b","2c"), default="2b",
+                        help="1: LU only. 2: LU and both UU terms. 2b (default): same fit with recovery. 2c: UU profiles.")
+    parser.add_argument("--profile-points", type=int, default=81)
     parser.add_argument("--workers", type=int, choices=range(1,11), default=8)
     parser.add_argument("--rga-dir", type=Path, default=Path("/scratch/thayward/piplus_feasibility/note"))
     parser.add_argument("--calibration", type=Path)
@@ -405,11 +545,13 @@ def main():
     parser.set_defaults(depol=True)
     parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args()
-    if args.stage != "2b":
+    if args.profile_points < 3:
+        parser.error("Use at least three grid points")
+    if args.stage in ("1","2"):
         args.stage = int(args.stage)
     if not args.depol and args.stage != 1:
         parser.error("--direct-bsa requires --stage 1")
-    folder = "stage_02b" if args.stage == "2b" else f"stage_{args.stage:02d}"
+    folder = "stage_0"+args.stage if isinstance(args.stage,str) else f"stage_{args.stage:02d}"
     if not args.depol:
         folder = "stage_01_direct_bsa"
     out = args.output_dir or HERE/"output"/"fit_comparison"/folder
@@ -417,6 +559,10 @@ def main():
     import extract_structure_function_ratios as prod
     payload = run(args, out)
     prod.write_json(out/"results.json", payload)
+    if args.stage == "2c":
+        profile_outputs(payload,out)
+        print(f"Profile results saved in {out}")
+        return
     rows = []
     for r in payload["bins"]:
         for model, fit in r["fits"].items():
