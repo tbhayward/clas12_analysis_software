@@ -45,6 +45,7 @@ Run `python3 proton_emff.py` here. Steps 1–6 cover the Jo 2015 audit, BH decom
 - Step 51 runs `python3 proton_emff.py --contamination` for the noiseless Kelly and KM15 component tests. In output/combined see contamination_fits.csv, contamination_curves.csv and contamination.png. Read EP minus BH on each fixed selection.
 - Step 52 runs `python3 proton_emff.py --fixed-models` on the unchanged KM15 masks. See fixed_points.csv, fixed_scores.csv, fixed_fits.csv, fixed_curves.csv and fixed_models.png in output/combined. Optional PARTONS commands below.
 - Step 53 runs `python3 proton_emff.py --lee-disagreement` using the Step 52 cache. See output/combined/lee_disagreement.csv and lee_disagreement.png.
+- Step 54 runs `python3 proton_emff.py --universality` using the six saved data.csv tables and Step 45 Full fit. See output/combined/universality_points.csv, universality.csv and universality.png.
 
 See [AUDIT.md](AUDIT.md) for the independent review record and open PRC checks. Continue adding steps to this one script.
 
@@ -111,6 +112,26 @@ python3 extract_emff_from_dvcs_bh.py --outdir "$run" --bh-model-selection-result
 ```
 
 Inspect final_analysis/diagnostics under the run directory. Record the environment, input hashes, model table, seed, attempted and accepted counts, configuration and Git revisions. Never use output paths shared with the DVCS study.
+
+## CFF-only validation on the original twelve Lee points
+
+After pushing and pulling on development, run inside the ifarm2401 tmux session. This reads the prior scan and writes a new directory. For a repeat, choose a fresh directory and adjust the retrieval path too. Omitting --run-partons writes XML only.
+
+```tcsh
+cd ~/clas12_analysis_software/analysis_scripts/proton_emff_bh && python3 -u evaluate_bh_model_selection.py --cff-check /work/clas12/thayward/CLAS12_exclusive/bh52/results/phi_mapping_validation/clas12/scan_points.csv --kinematics-cache output/combined/fixed_points.csv --partons-sif ~/clas12_analysis_software/analysis_scripts/dvcs_cross_section/external_scripts/partons_v4.sif --outdir /work/clas12/thayward/CLAS12_exclusive/bh52/cff12 --run-partons
+```
+
+From the Mac, retrieve the two raw logs, XML inputs and point map together.
+
+```sh
+cd ~/Documents/Research.nosync/clas12_analysis_software/analysis_scripts/proton_emff_bh && scp ifarm2401:/work/clas12/thayward/CLAS12_exclusive/bh52/cff12/cff_check.zip output/combined/
+```
+
+Review the actual returned components and warnings before using them. The legacy full EP command below is a different study.
+
+## PARTONS BH check before production
+
+Place phi_mapping_pointwise.csv from the CLAS12 angle scan beside output/combined/fixed_points.csv and run `python3 proton_emff.py --partons-bh-check`. See output/combined/partons_bh_check.csv and the audit following Step 54. Full Step 52 injection still requires the same Kelly BH. The present scan fails that test.
 
 ## Step 52 optional PARTONS comparison
 

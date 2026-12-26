@@ -1608,3 +1608,49 @@ II contains 7 A, 59 B and 6 mixed. Median signed non-BH fractions are +.18% and 
 **Exploratory split after inspecting II.** No II rows between xB .233 and .303. Below .25 (39 points) GK12 wins 12/14 bins, median y/BH 1.120, summed delta +24.91. Above .25 (33 points) KM15 wins 9/10 bins, median .922, summed delta −24.54. With agreement-trained scales the sums are +27.12 and −28.84. With both multipliers fixed at one they are +8.81 and −35.11. The aggregate near tie depends on normalization. Bin 64 favors GK12 at all six disputed angles (+11.80), bin 109 favors KM15 at six of seven (−11.44). Subtracting each bin at fixed scales leaves +13.11 and −13.09. No refit in that deletion check.
 
 Paper audit — report both directions of disagreement. The higher-xB reversal is specific to II, since III still favors GK12 in aggregate above .25 (+8.25). Kinematics covary and angles share systematics. No significance or causal xB claim, purity determination, model switching, or data-driven cuts. Test a frozen split in other experiments before generalizing.
+
+## Step 54 · Conditional checks of the common IP2/CF2 fit
+
+Run `python3 proton_emff.py --universality` after Step 45. Use the six saved data.csv tables and Full row of form_factor_fits.csv. No PARTONS inputs. Reapply the same Kin2/3, Saylor ≥ .343 and KM15 5% cuts. For all 1176 rows evaluate B = wE GE² + wM GM² at each measured kinematic point. Profile the original experiment scale pulls once. Write p = (y−a B)/s, with Step 45 diagonal s² = d² + (.05 y)², to universality_points.csv alongside B, a, s and identifiers. Positive means data above the scaled fit. Checks include the saved count and total χ² including priors (1181.916553 for 1172 degrees of freedom), signed pull reconstruction, a separate numerical refit and independent iteration over the primary angle and A/B strata.
+
+**Matching.** In universality.csv width h means floor(|t|/h + 1e−9) in GeV². Zero means equal reported |t|. For each test retain only experiment × band strata with both arms. Compute each arm’s mean pull in each stratum, then average both arms with identical weights min(n_low,n_high). delta = high minus low. weight sums those minima, not a count of independent pairs. n_low and n_high count contributing rows before weighting. positive counts positive strata. Pair comparisons use bands alone, first named experiment minus second. Missing rows mean no common support. Changing widths changes the population. No subgroup refits.
+
+| Test, high minus low | Strata at .05 | Weight | Mean difference at .05 | Exact transfer difference |
+|---|---:|---:|---:|---:|
+| xB ≥ .25 vs below |10|176|−.297|−.377|
+| Q² ≥ 2.5 GeV² vs below |17|281|−.043|−.049|
+| Folded φ ≥ 30° vs below |32|426|+.329|+.347|
+| Trento φ ≥ 180° vs below |43|578|+.181|+.184|
+| B minus A, mixed excluded |16|197|−.507|−.605|
+
+fold = min(φ,360°−φ). Side compares halves without matching reflected angles. The 30° and Q² thresholds are exploratory, xB follows Step 53. For h=.025/.10, fold gives +.337/+.307, case −.529/−.486 and xB −.305/−.252. Further matching .05 bands by 15° folded bins gives case −.437 (weight 179) and xB −.252 (166). Jo supplies 119/197 of the primary case weight and 127/176 for xB. Jo, Lee and Saylor alone contribute to both of these comparisons. At .05, Lee minus Jo is −.081 and Saylor minus Lee +.373. The former shifts to −.637 at .025 and has no exact overlap. Avoid global experiment rankings.
+
+**Angular cross-check.** At .05 all six experiments show positive folded contrasts. Holding dataset, energy, xB, Q² and |t| exactly equal at reported precision gives +.272 (−.110 to +.163 before rounding), 81/121 positive settings, 389 near and 414 far rows, weight 329. Defurne 2015 +.746, Defurne 2017 +1.034, Georges +.326, Jo +.146 and Lee +.253. Saylor lacks exact overlap. At 20°, 25°, 35° and 40° the contrasts are +.258, +.278, +.272 and +.108. The last uses only 70 settings. Figure in universality.png.
+
+**Paper audit.** An acceptable global χ² can coexist with conditional residual structure. Pull differences are neither percentages nor significance levels. Other variables covary, the BH electric/magnetic weights vary with angle, the denominators depend on data and the fitted residuals share parameters. These are exploratory in-sample tests, not evidence of nonuniversal elastic form factors or proof of DVCS contamination. Next calibrate the frozen contrasts under paired pure-BH simulations, refitting shapes and normalization pulls each time. Compare coherent model injections separately.
+
+## Step 52 follow-up after Step 54 · PARTONS BH check
+
+`python3 proton_emff.py --partons-bh-check` reads the returned phi_mapping_pointwise.csv and fixed_points.csv in output/combined. Scan f08c0f73fc5e contains 12 Lee points × 4 azimuthal mappings. Verify IDs, coordinates, Kelly BH and both reflection symmetries. No measured yields enter. Identity median PARTONS/Kelly ratios reproduce 1.032178 GV08 and .966561 VGG99. Recompute BMK weights at the actual angle of each theory evaluation. Use existing native curves, including normalization at zero, and GD=(1+|t|/.71)^−2 with GM=μp GD. Define percent error as 100(PARTONS/reference−1). Equal-weight RMS over 12 identity points, no fitted scales.
+
+| Elastic input | GV08 RMS % | VGG99 RMS % |
+|---|---:|---:|
+| Kelly |3.488241|3.251442|
+| AMT |4.299378|2.647299|
+| Bernauer |2.552986|4.156430|
+| Ye |2.877694|4.572173|
+| Standard dipole |.000182|6.161860|
+
+For the second calculation use 180−φ as an artificial angle, never as the data convention. For each angle j write Rj = PARTONS/Kelly = fj E + (1−fj) M, where fj is the Kelly electric fraction, E and M the effective squared Sachs ratios relative to Kelly. Solve the two linear equations at each setting. The absolute difference of fractions (leverage) spans .0122–.4409. Two angles exactly determine two unknowns, so these are conditional diagnostics assuming common BH coefficients. They cannot identify an arbitrary process implementation. Both settings at |t|=.129 reproduce the same VGG99 effective magnitudes (.98247, .98474 relative to Kelly). At .914 they are (.95189, 1.00137). See partons_bh_check.csv for squared ratios, unshifted predictions and leverage.
+
+Maximum GV08 dipole discrepancy over both angles .000260%. VGG99 matches none. For r=PARTONS/reference, even minimizing max |r/c−1| with c=(max r+min r)/2 gives a smallest worst error .366% (Ye), above .1%. This rescaling is diagnostic only. Verify actual VGG99 process source and elastic current before interpreting the model differences. Do not change the Step 52 common-BH guard or rescale EP by a BH ratio. Native BH/EP purity can be studied separately. Changing elastic inputs also affects interference. These BH checks do not validate CFF integrals or diagnose full EP outliers.
+
+## Step 52 follow-up · GK16 and VGG99 CFF-only pilot, pending farm output
+
+Goal: separate changes in the Compton form factors from elastic and process conventions. The evaluator's --cff-check mode reuses the exact 12 Lee points of the original angular scan. Match original scan_points.csv by ordered point ID, source row, coordinates and reference BH. The observed phi is a label only. Use xi=xB/(2−xB) (checked against the local GeParD DataPoint for all 12), signed t, Q² and MuF2=MuR2=Q². Use DVCSCFFStandard LO with GPDGK16 and GPDVGG99 (MSTW2008nlo68cl, member 0). Use the same module XML as the existing evaluator. No BH, elastic form factors, measured yields, or process-specific EP calculations enter the pilot.
+
+The official example pairs each computeSingleKinematic task with printResults on DVCSConvolCoeffFunctionService. See https://drf-gitlab.cea.fr/partons/core/partons-example/-/blob/Conformal_Evolution/data/examples/cff/computeSingleKinematicsForDVCSComptonFormFactor.xml and https://partons.cea.fr/partons/doc/html/classPARTONS_1_1DVCSConvolCoeffFunctionKinematic.html . One sequential container per model, 600 s timeout and 10 s termination grace, direct logs. Keep the ZIP even on failure. Print-marker counts are diagnostic. Exit status and logger shutdown alone cannot validate physics.
+
+Local tests: all 24 XML evaluations and 24 print tasks checked with the returned identity scan. Confirmed unchanged observable XML for four existing calculations, rejected mismatched coordinates and exercised mock packaging and timeout handling. No farm execution by the assistant.
+
+Pending: inspect cff_check.zip for 12 results per model, align printed kinematics, identify total complex H, E, H tilde and E tilde, check for missing/nonfinite values and tolerance warnings. Do not assume absent components are zero. Verify sign, normalization and xi conventions before inserting into the same Kelly + BM10tw2 implementation as Step 52. Check stability of any flagged integrals before scaling up. Keep the pure-BH check and the native PARTONS BH/EP comparison separate.

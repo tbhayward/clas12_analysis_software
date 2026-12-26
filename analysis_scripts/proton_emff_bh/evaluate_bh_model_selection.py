@@ -115,6 +115,7 @@ import shutil
 import subprocess
 import sys
 import time
+from zipfile import ZipFile, ZIP_DEFLATED
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 from typing import Dict, Iterable, List, Sequence
@@ -361,8 +362,8 @@ def locate_partons(sif: Path, project: Path, executable: str) -> None:
 #enddef
 
 
-def _process_module_xml(process: str, gpd: str) -> str:
-    """Return the common PARTONS process-module block."""
+def _cff_module_xml(gpd: str) -> str:
+    """Use identical LO and PDF settings for CFFs and full cross sections."""
     if gpd == "GPDVGG99":
         gpd_xml = f"""<module type="GPDModule" name="{gpd}">
 <param name="setName" value="{DEFAULT_VGG99_PDF_SET}" />
@@ -372,15 +373,19 @@ def _process_module_xml(process: str, gpd: str) -> str:
         gpd_xml = f'<module type="GPDModule" name="{gpd}"></module>'
     #endif
 
+    return f"""<module type="DVCSConvolCoeffFunctionModule" name="DVCSCFFStandard">
+<param name="qcd_order_type" value="LO" />
+{gpd_xml}
+</module>"""
+
+
+def _process_module_xml(process: str, gpd: str) -> str:
     return f"""<module type="DVCSProcessModule" name="{process}">
 <module type="DVCSScalesModule" name="DVCSScalesQ2Multiplier">
 <param name="lambda" value="1." />
 </module>
 <module type="DVCSXiConverterModule" name="DVCSXiConverterXBToXi"></module>
-<module type="DVCSConvolCoeffFunctionModule" name="DVCSCFFStandard">
-<param name="qcd_order_type" value="LO" />
-{gpd_xml}
-</module>
+{_cff_module_xml(gpd)}
 </module>"""
 #enddef
 
@@ -595,6 +600,41 @@ def _parse_retained_partons_chunk(job: dict) -> dict | None:
 #enddef
 
 
+def _partons_command(xml_path: Path, project: Path, sif: str, executable: str):
+    # The generated XML and the writable PARTONS project may live on JLab
+    # shared /work storage.  Apptainer does not guarantee that those mounts are
+    # visible inside the image, so bind both paths explicitly at their resolved
+    # absolute locations.  This avoids the old host-local /scratch dependency.
+    xml_dir = xml_path.parent.resolve()
+    project_dir = project.resolve()
+    binds = [
+        f"{project_dir}:{project_dir}",
+        f"{xml_dir}:{xml_dir}",
+    ]
+    cmd = ["apptainer", "exec"]
+    for bind in binds:
+        cmd.extend(["--bind", bind])
+    #endfor
+    cmd.extend([
+        "--pwd",
+        str(project_dir),
+        sif,
+        executable,
+        str(xml_path.resolve()),
+    ])
+
+    run_env = os.environ.copy()
+    # We parallelize explicitly with independent PARTONS OS processes.  Keep
+    # common numerical backends single-threaded inside each process so four
+    # workers do not accidentally become 4 x N nested threads.
+    run_env.setdefault("OMP_NUM_THREADS", "1")
+    run_env.setdefault("OPENBLAS_NUM_THREADS", "1")
+    run_env.setdefault("MKL_NUM_THREADS", "1")
+    run_env.setdefault("NUMEXPR_NUM_THREADS", "1")
+
+    return cmd, run_env
+
+
 def _run_partons_chunk(job: dict) -> dict:
     """
     Execute one XML chunk in an independent Apptainer/PARTONS OS process.
@@ -614,37 +654,7 @@ def _run_partons_chunk(job: dict) -> dict:
     stdout_path = Path(job["stdout_path"])
     stderr_path = Path(job["stderr_path"])
 
-    # The generated XML and the writable PARTONS project may live on JLab
-    # shared /work storage.  Apptainer does not guarantee that those mounts are
-    # visible inside the image, so bind both paths explicitly at their resolved
-    # absolute locations.  This avoids the old host-local /scratch dependency.
-    xml_dir = xml_path.parent.resolve()
-    project_dir = Path(job["project"]).resolve()
-    binds = [
-        f"{project_dir}:{project_dir}",
-        f"{xml_dir}:{xml_dir}",
-    ]
-    cmd = ["apptainer", "exec"]
-    for bind in binds:
-        cmd.extend(["--bind", bind])
-    #endfor
-    cmd.extend([
-        "--pwd",
-        str(project_dir),
-        job["sif"],
-        job["executable"],
-        str(xml_path.resolve()),
-    ])
-
-    run_env = os.environ.copy()
-    # We parallelize explicitly with independent PARTONS OS processes.  Keep
-    # common numerical backends single-threaded inside each process so four
-    # workers do not accidentally become 4 x N nested threads.
-    run_env.setdefault("OMP_NUM_THREADS", "1")
-    run_env.setdefault("OPENBLAS_NUM_THREADS", "1")
-    run_env.setdefault("MKL_NUM_THREADS", "1")
-    run_env.setdefault("NUMEXPR_NUM_THREADS", "1")
-
+    cmd, run_env = _partons_command(xml_path, Path(job["project"]), job["sif"], job["executable"])
     t0 = time.perf_counter()
     proc = subprocess.run(
         cmd,
@@ -944,6 +954,84 @@ def choose_clas12_phi_scan_points(
     sample = d.iloc[indices].copy().reset_index(drop=True)
     return sample
 #enddef
+
+
+def _cff_task(row, module: str) -> str:
+    """The CFF service takes xi, signed t and squared scales, no lepton angles."""
+    return f"""<task service="DVCSConvolCoeffFunctionService" method="computeSingleKinematic" storeInDB="0">
+<kinematics type="DVCSConvolCoeffFunctionKinematic">
+<param name="xi" value="{row.xi:.17g}" />
+<param name="t" value="{-row.t_abs:.17g}" />
+<param name="Q2" value="{row.Q2:.17g}" />
+<param name="MuF2" value="{row.Q2:.17g}" />
+<param name="MuR2" value="{row.Q2:.17g}" />
+</kinematics>
+<computation_configuration>
+{module}
+</computation_configuration>
+</task>
+<task service="DVCSConvolCoeffFunctionService" method="printResults"></task>"""
+
+
+def cff_check(points, args, outdir):
+    """Replay only the 12 original Lee settings and retain native output for review."""
+    sample = choose_clas12_phi_scan_points(points, 12)
+    keys = ["point_id", "source_row", "xB", "Q2", "t_abs", "phi_deg", "km15_bh"]
+    prior = pd.read_csv(args.cff_check)
+    if len(sample) != 12 or not (sample.t_abs > 0).all():
+        raise ValueError("Expected 12 spacelike Lee settings")
+    pd.testing.assert_frame_equal(sample[keys], prior[keys], check_dtype=False,
+                                  rtol=1e-12, atol=1e-14)
+    sample = sample[keys].copy()
+    sample["xi"] = sample.xB/(2-sample.xB)
+    sif = Path(args.partons_sif).expanduser().resolve()
+    project = Path(args.partons_project).expanduser().resolve()
+    if args.run_partons:
+        locate_partons(sif, project, args.partons_executable)
+
+    # Never mix old and new logs. Write directly to disk even if a job times out.
+    outdir = outdir.resolve()
+    outdir.mkdir(parents=True, exist_ok=False)
+    sample.to_csv(outdir/"points.csv", index=False)
+    failed = []
+    for model in ("GK16", "VGG99"):
+        module = _cff_module_xml("GPD"+model)
+        tasks = "\n".join(_cff_task(row, module) for row in sample.itertuples())
+        xml = outdir/f"{model}.xml"
+        xml.write_text('<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>\n'
+                       f'<scenario date="2026-12-26" description="{model} LO CFF check">\n'
+                       f'{tasks}\n</scenario>\n')
+        if not args.run_partons:
+            print(f"[CFF] prepared {xml}")
+            continue
+        cmd, env = _partons_command(xml, project, str(sif), args.partons_executable)
+        log = xml.with_suffix(".log")
+        print(f"[CFF] {model}, 12 points, 10 minute limit. Live log: {log}", flush=True)
+        with log.open("w") as stream:
+            proc = subprocess.run(["timeout", "-k", "10s", "600s", *cmd], env=env,
+                                  stdout=stream, stderr=subprocess.STDOUT)
+        raw = log.read_text(errors="replace")
+        errors = raw.count(PARTONS_ERROR_TOKEN)
+        warnings = raw.count(PARTONS_INTEGRATOR_WARNING)
+        # Log format may differ by release. Count print calls as a diagnostic only.
+        prints = raw.count("::printResultListBuffer)")
+        print(f"[CFF] {model} exit={proc.returncode}, errors={errors}, "
+              f"integration warnings={warnings}, print markers={prints} (expect 12)")
+        if proc.returncode or errors or "Closed properly" not in raw:
+            failed.append(model)
+            if proc.returncode in (124, 137):
+                break
+
+    if args.run_partons:
+        bundle = outdir/"cff_check.zip"
+        with ZipFile(bundle, "w", ZIP_DEFLATED) as archive:
+            for path in outdir.iterdir():
+                if path.suffix in (".csv", ".xml", ".log"):
+                    archive.write(path, path.name)
+        print(f"[CFF] {bundle} (raw results, component checks pending)")
+        if failed:
+            raise RuntimeError(f"Inspect the PARTONS logs for {failed}")
+    return 0
 
 
 def run_clas12_phi_mapping_scan(
@@ -2053,6 +2141,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="KM15/VGG99/GK16 BH-purity model-selection evaluator"
     )
+    p.add_argument("--cff-check", type=Path, metavar="SCAN_POINTS_CSV",
+                   help="Prepare 12 Lee CFF settings in a fresh --outdir. Add --run-partons to execute.")
     p.add_argument("--outdir", default=DEFAULT_OUTDIR)
     p.add_argument(
         "--kinematics-cache",
@@ -2187,6 +2277,11 @@ def main(argv: List[str] | None = None) -> int:
     print(
         f"[kinematics] loaded {len(points)} exact experimental points from {cache}"
     )
+
+    if args.cff_check:
+        if args.outdir == DEFAULT_OUTDIR or args.scan_clas12_phi_only or args.validate_phi_conventions:
+            raise ValueError("Use a fresh --outdir and run the CFF check separately from angle scans")
+        return cff_check(points, args, outdir)
 
     thresholds = sorted(set(float(x) for x in args.thresholds))
     if 0.05 not in thresholds:

@@ -1,4 +1,4 @@
-"""Steps 1–53. Proton EMFF benchmark with JLab 6 and 12 GeV era XUU.
+"""Steps 1–54. Proton EMFF benchmark with JLab 6 and 12 GeV era XUU.
 Run python3 proton_emff.py. See AUDIT.md for selections and uncertainty conventions.
 """
 
@@ -7,7 +7,7 @@ from copy import copy
 from argparse import ArgumentParser
 from concurrent.futures import ProcessPoolExecutor
 from importlib.metadata import version
-from itertools import product
+from itertools import combinations, product
 from pathlib import Path
 from xml.etree import ElementTree
 from zipfile import ZipFile
@@ -2508,6 +2508,151 @@ def radius_pair(sample):
     return {f"r{ch}": fits[m][f"r{ch}_fm"] for ch, m in PRIMARY.items()}
 
 
+def partons_bh_check():
+    """Compare the angular scan with native elastic curves, without using measured yields."""
+    folder = OUTPUT/"combined"
+    scan = pd.read_csv(folder/"phi_mapping_pointwise.csv")
+    points = pd.read_csv(folder/"fixed_points.csv").set_index("point_id", verify_integrity=True)
+    modes = ["identity", "negative", "180-minus", "180-plus"]
+    frames = [scan[scan.phi_mapping_mode == mode].set_index("point_id", verify_integrity=True).sort_index()
+              for mode in modes]
+    ref = points.loc[frames[0].index]
+    coords = ["source_row", "xB", "Q2", "t_abs", "phi_deg", "km15_bh"]
+    phi = ref.phi_deg.to_numpy()
+    for g, angle in zip(frames, [phi, -phi, 180-phi, 180+phi]):
+        pd.testing.assert_index_equal(g.index, ref.index)
+        np.testing.assert_allclose(g[coords], ref[coords], rtol=1e-10)
+        np.testing.assert_allclose((g.phi_partons_deg-angle+180)%360, 180, atol=1e-8, rtol=0)
+
+    # The shifted scan is a second theory calculation at the same xB, Q² and t.
+    # Recompute its weights rather than comparing it with the unshifted Kelly BH.
+    x, q, u, energy = ref[["xB", "Q2", "t_abs", "ebeam"]].to_numpy().T
+    we, wm = bh_weights(x, q, -u, energy, np.deg2rad([180-phi, phi]))
+    ge, gm = kelly_proton(-u)
+    kelly = we*ge**2 + wm*gm**2
+    np.testing.assert_allclose(kelly[0], ref.km15_bh, rtol=1e-10, atol=0)
+    models = {"Kelly": kelly, **{k: v[0] for k, v in native_targets(u, we, wm)}}
+    gd = (1+u/.71)**-2
+    models["Dipole"] = bh_target(we, wm, gd, gd)
+    out = ref[coords].copy()
+    for name, bh in models.items():
+        out[name] = bh[0]
+    # Solve for squared ratios to Kelly. Small changes in electric share amplify noise.
+    share = we*ge**2/kelly
+    out["leverage"] = abs(share[0]-share[1])
+    if out.leverage.min() < 1e-6:
+        raise ValueError("Insufficient angular separation for the two-component check")
+    for process in ("gv08", "vgg99"):
+        values = np.array([g["partons_bh_"+process] for g in frames])
+        np.testing.assert_allclose(values[::2], values[1::2], rtol=1e-9, atol=0)
+        out[process] = values[0]
+        ratio = values[::2]/kelly
+        gap = (ratio[0]-ratio[1])/(share[0]-share[1])
+        out[process+"_E2_over_Kelly"] = ratio[0]+(1-share[0])*gap
+        out[process+"_M2_over_Kelly"] = ratio[0]-share[0]*gap
+        for name, bh in models.items():
+            r = values[::2]/bh
+            err = 100*(r-1)
+            # Center the extreme ratios to minimize the largest fractional discrepancy.
+            best = 100*(r.max()-r.min())/(r.max()+r.min())
+            print(f"{process} {name}: RMS {np.sqrt(np.mean(err[0]**2)):.6f}%, "
+                  f"max {abs(err[0]).max():.6f}%, two-angle max {abs(err).max():.6f}%, "
+                  f"best scaled two-angle max {best:.6f}%")
+    out.sort_values("t_abs").to_csv(folder/"partons_bh_check.csv")
+
+
+def universality():
+    """Check the common Step 45 fit without reselecting points or fitting subgroups."""
+    folder = OUTPUT/"combined"
+    pool = pd.concat([pd.read_csv(OUTPUT/k/"data.csv") for k in NORM], ignore_index=True)
+    d = revised_scales(selected(eligible_points(pool))).reset_index(drop=True)
+    fit = pd.read_csv(folder/"form_factor_fits.csv").set_index("sample").loc["Full"]
+    evaluate, _, params = SHAPE_MODELS[FF_MODEL]
+    e, m = evaluate(-d.t_abs.to_numpy(), *fit[list(params)])
+    bh = (d.bh_wE*e**2 + d.bh_wM*m**2).to_numpy()
+    y = d.cross_section.to_numpy()
+    sigma, groups = error_model(d, .05)
+    z, pulls, penalty = profile_scales(y, bh, sigma, groups)
+    np.testing.assert_allclose([len(d), z@z + penalty], [fit.N, fit.chi2], rtol=1e-9)
+    d["pull"] = z
+    d["BH"] = bh
+    d["scale"] = 1 + d.dataset.map(pulls).fillna(0)*d.norm_fraction
+    d["sigma"] = sigma
+    np.testing.assert_allclose((y-bh*d.scale)/sigma, z, atol=1e-10)
+    d["fold"] = np.minimum(d.phi_trento_deg, 360-d.phi_trento_deg)
+
+    # Compare high minus low within each experiment. For experiments themselves
+    # compare pairs directly, since six-way common support is very limited.
+    tests = {"xB": d.xB >= .25, "Q2": d.Q2 >= 2.5, "fold": d.fold >= 30,
+             "side": d.phi_trento_deg >= 180, "case": d.bh_case_5pct.map({"A": False, "B": True})}
+    rows = []
+    def compare(test, side, keys, width, pair=False):
+        # Missing labels (including mixed rows in A/B) stay out of both arms.
+        g = d.groupby(keys + [side.rename("high")]).pull
+        counts = g.size().unstack().reindex(columns=[False, True]).dropna()
+        if counts.empty:
+            return
+        means = g.mean().unstack().loc[counts.index]
+        def summarize(scope, n):
+            # Give both arms identical stratum weights, limited by the smaller arm.
+            w = n.min(axis=1)
+            v = means.loc[n.index]
+            lo, hi = np.average(v.reindex(columns=[False, True]).to_numpy(), axis=0, weights=w)
+            rows.append(dict(test=test, scope=scope, width=width, strata=len(w),
+                weight=w.sum(), n_low=n[False].sum(), n_high=n[True].sum(),
+                low=lo, high=hi, delta=hi-lo, positive=(v[True]>v[False]).sum()))
+        summarize("pair" if pair else "pooled", counts)
+        if not pair:
+            for name, n in counts.groupby(level="dataset"):
+                summarize(name, n)
+
+    for width in (.05, .025, .10, 0):
+        d["band"] = np.floor(d.t_abs/width + 1e-9) if width else d.t_abs
+        for test, side in tests.items():
+            compare(test, side, ["dataset", "band"], width)
+        for a, b in combinations(sorted(NORM), 2):
+            compare(b+" - "+a, d.dataset.map({a: False, b: True}), ["band"], width, True)
+        if width == .05:
+            d["angle"] = np.floor(d.fold/15)
+            for test in ("case", "xB"):
+                compare(test+"_angle", tests[test], ["dataset", "band", "angle"], width)
+    # Exact reported coordinates restrict this check to a narrower sample.
+    compare("fold_setting", tests["fold"], ["dataset", "ebeam", *SETTING], 0)
+    for cut in (20, 25, 35, 40):
+        compare(f"fold_setting_{cut}", d.fold >= cut, ["dataset", "ebeam", *SETTING], 0)
+    result = pd.DataFrame(rows)
+
+    cols = ["dataset", "source_row", "setting", "ebeam", *SETTING, "phi_trento_deg", "fold",
+            "bh_case_5pct", "cross_section", "BH", "scale", "sigma", "pull"]
+    d[cols].to_csv(folder/"universality_points.csv", index=False)
+    result.to_csv(folder/"universality.csv", index=False)
+    plot_universality(result)
+
+
+def plot_universality(result):
+    fig, axes = panels(1, 2, "Residuals from one common IP2/CF2 fit",
+                       "Matched mean pull differences   •   Positive means the first group lies higher relative to the fitted cross section.")
+    fig.set_size_inches(13, 5.6)
+    fig.subplots_adjust(bottom=.21, wspace=.18, top=.76)
+    pooled = result[result.scope == "pooled"].pivot(index="test", columns="width", values="delta")
+    for offset, width, marker in zip([-.18,-.06,.06,.18], [.1, .05, .025, 0], ["s", "o", "^", "x"]):
+        axes[0].plot(np.arange(5)+offset, pooled.loc[["xB","Q2","fold","side","case"],width], marker, ms=7,
+                     label=f"{width:g}" if width else "Exact")
+    axes[0].set(xticks=range(5), xticklabels=["High − low\nxB","High − low\nQ²","Far − near\nfolded φ","Second − first\nhalf of φ","B − A"],
+                title="Within experiments by |t| bin width (GeV²)", ylabel="Difference in mean pull")
+    angle = result[result.test.isin(["fold","fold_setting"])].pivot(
+        index="scope", columns=["test","width"], values="delta").drop("pooled")
+    axes[1].plot(np.arange(len(angle))-.06, angle["fold", .05].to_numpy(), "o", label="0.05 GeV² bins")
+    axes[1].plot(np.arange(len(angle))+.06, angle["fold_setting", 0].to_numpy(), "x", ms=8, label="Exact kinematics")
+    axes[1].set(xticks=range(len(angle)), xticklabels=[k[:-4].title()+"\n"+k[-4:] for k in angle.index],
+                title="Folded φ   /   ≥ 30° minus < 30°")
+    for ax in axes:
+        ax.axhline(0, color="#526371", lw=.9)
+        ax.set_ylim(-.75, 1.2)
+        ax.legend(loc="upper right", ncol=2, fontsize=9)
+    save(fig, "universality.png", "combined")
+
+
 def lee_disagreement():
     """Compare full EP predictions without using measured yields to define groups."""
     folder = OUTPUT / "combined"
@@ -3800,10 +3945,18 @@ def main():
     parser.add_argument("--profile-coverage", action="store_true", help="validate profiles on 200 paired draws per elastic input")
     parser.add_argument("--wide-profile-coverage", action="store_true", help="test profiles on the 144 wide synthetic inputs")
     parser.add_argument("--contamination", action="store_true", help="noiseless KM15 component tests on fixed BH selections")
+    parser.add_argument("--partons-bh-check", action="store_true", help="check the cached CLAS12 angular scan against elastic models")
+    parser.add_argument("--universality", action="store_true", help="match residuals using saved Step 45 fit and data tables")
     parser.add_argument("--lee-disagreement", action="store_true", help="score Lee using saved Step 52 predictions")
     parser.add_argument("--fixed-models", action="store_true", help="vary CFFs with fixed KM15 masks")
     parser.add_argument("--partons-table", type=Path, help="add an aligned PARTONS table to the fixed study")
     args = parser.parse_args()
+    if args.partons_bh_check:
+        partons_bh_check()
+        if sum(map(bool, vars(args).values())) == 1:
+            return
+    if args.universality and sum(map(bool, vars(args).values())) == 1:
+        return universality()
     if args.lee_disagreement and not (args.fixed_models or args.partons_table):
         lee_disagreement()
         if sum(map(bool, vars(args).values())) == 1:
@@ -3838,6 +3991,8 @@ def main():
         jo_influence(full)
     if args.form_factors:
         form_factors(full)
+    if args.universality:
+        universality()
     if args.jo_influence or args.elastic_selection or args.fixed_models or args.partons_table:
         pool = pd.concat([jo, hall, hall17, saylor, georges, lee], ignore_index=True)
         if args.jo_influence:
@@ -3868,7 +4023,7 @@ def main():
         consistency_study(full)
         if args.case_replicas:
             case_study(full)
-    studies = {"lee_disagreement", "fixed_models", "partons_table", "contamination", "consistency", "case_replicas", "jo_influence", "local_coverage", "pointwise",
+    studies = {"partons_bh_check", "universality", "lee_disagreement", "fixed_models", "partons_table", "contamination", "consistency", "case_replicas", "jo_influence", "local_coverage", "pointwise",
                "wide_coverage", "form_factors", "elastic_selection", "compare_forms", "profile_forms", "profile_coverage", "wide_profile_coverage"}
     if any(vars(args).values()) and not any(v for k, v in vars(args).items() if k not in studies):
         return
