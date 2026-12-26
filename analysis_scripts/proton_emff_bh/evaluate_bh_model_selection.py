@@ -117,6 +117,7 @@ import sys
 import time
 from zipfile import ZipFile, ZIP_DEFLATED
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from itertools import product
 from pathlib import Path
 from typing import Dict, Iterable, List, Sequence
 
@@ -362,7 +363,7 @@ def locate_partons(sif: Path, project: Path, executable: str) -> None:
 #enddef
 
 
-def _cff_module_xml(gpd: str) -> str:
+def _cff_module_xml(gpd: str, tolerance=None) -> str:
     """Use identical LO and PDF settings for CFFs and full cross sections."""
     if gpd == "GPDVGG99":
         gpd_xml = f"""<module type="GPDModule" name="{gpd}">
@@ -373,6 +374,10 @@ def _cff_module_xml(gpd: str) -> str:
         gpd_xml = f'<module type="GPDModule" name="{gpd}"></module>'
     #endif
 
+    # Probe the outer convolution only. Nested GPD integrals may be independent.
+    if tolerance:
+        gpd_xml = (f'<param name="absoluteTolerance" value="{tolerance}" />\n'
+                   f'<param name="relativeTolerance" value="{tolerance}" />\n' + gpd_xml)
     return f"""<module type="DVCSConvolCoeffFunctionModule" name="DVCSCFFStandard">
 <param name="qcd_order_type" value="LO" />
 {gpd_xml}
@@ -994,36 +999,43 @@ def cff_check(points, args, outdir):
     outdir.mkdir(parents=True, exist_ok=False)
     sample.to_csv(outdir/"points.csv", index=False)
     failed = []
-    for model in ("GK16", "VGG99"):
-        module = _cff_module_xml("GPD"+model)
+    levels = ("1e-4", "1e-7") if args.cff_stability else (None,)
+    # Finish both GK16 settings before the optional VGG99 diagnostic.
+    for model, tol in product(("GK16", "VGG99"), levels):
+        module = _cff_module_xml("GPD"+model, tol)
+        tag = f"{model}_{tol}" if tol else model
         tasks = "\n".join(_cff_task(row, module) for row in sample.itertuples())
-        xml = outdir/f"{model}.xml"
+        xml = outdir/f"{tag}.xml"
         xml.write_text('<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>\n'
-                       f'<scenario date="2026-12-26" description="{model} LO CFF check">\n'
+                       f'<scenario date="2026-12-26" description="{tag} LO CFF check">\n'
                        f'{tasks}\n</scenario>\n')
         if not args.run_partons:
             print(f"[CFF] prepared {xml}")
             continue
         cmd, env = _partons_command(xml, project, str(sif), args.partons_executable)
         log = xml.with_suffix(".log")
-        print(f"[CFF] {model}, 12 points, 10 minute limit. Live log: {log}", flush=True)
+        print(f"[CFF] {tag}, 12 points, 10 minute limit. Live log: {log}", flush=True)
         with log.open("w") as stream:
             proc = subprocess.run(["timeout", "-k", "10s", "600s", *cmd], env=env,
                                   stdout=stream, stderr=subprocess.STDOUT)
         raw = log.read_text(errors="replace")
         errors = raw.count(PARTONS_ERROR_TOKEN)
         warnings = raw.count(PARTONS_INTEGRATOR_WARNING)
+        if tol:
+            mentions = [line for line in raw.splitlines() if "tolerance" in line.lower()
+                        and PARTONS_INTEGRATOR_WARNING not in line]
+            print(f"[CFF] {tag} tolerance log sample: {mentions[:2] or 'no explicit acknowledgement'}")
         # Log format may differ by release. Count print calls as a diagnostic only.
         prints = raw.count("::printResultListBuffer)")
-        print(f"[CFF] {model} exit={proc.returncode}, errors={errors}, "
+        print(f"[CFF] {tag} exit={proc.returncode}, errors={errors}, "
               f"integration warnings={warnings}, print markers={prints} (expect 12)")
         if proc.returncode or errors or "Closed properly" not in raw:
-            failed.append(model)
+            failed.append(tag)
             if proc.returncode in (124, 137):
                 break
 
     if args.run_partons:
-        bundle = outdir/"cff_check.zip"
+        bundle = outdir/("cff_stability.zip" if args.cff_stability else "cff_check.zip")
         with ZipFile(bundle, "w", ZIP_DEFLATED) as archive:
             for path in outdir.iterdir():
                 if path.suffix in (".csv", ".xml", ".log"):
@@ -2141,6 +2153,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="KM15/VGG99/GK16 BH-purity model-selection evaluator"
     )
+    p.add_argument("--cff-stability", action="store_true",
+                   help="With --cff-check, probe two outer CFF tolerances for GK16 then VGG99")
     p.add_argument("--cff-check", type=Path, metavar="SCAN_POINTS_CSV",
                    help="Prepare 12 Lee CFF settings in a fresh --outdir. Add --run-partons to execute.")
     p.add_argument("--outdir", default=DEFAULT_OUTDIR)
@@ -2278,6 +2292,8 @@ def main(argv: List[str] | None = None) -> int:
         f"[kinematics] loaded {len(points)} exact experimental points from {cache}"
     )
 
+    if args.cff_stability and not args.cff_check:
+        raise ValueError("--cff-stability requires --cff-check SCAN_POINTS_CSV")
     if args.cff_check:
         if args.outdir == DEFAULT_OUTDIR or args.scan_clas12_phi_only or args.validate_phi_conventions:
             raise ValueError("Use a fresh --outdir and run the CFF check separately from angle scans")

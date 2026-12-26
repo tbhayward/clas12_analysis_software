@@ -129,6 +129,25 @@ cd ~/Documents/Research.nosync/clas12_analysis_software/analysis_scripts/proton_
 
 Review the actual returned components and warnings before using them. The legacy full EP command below is a different study.
 
+Local check after retrieval: `python3 proton_emff.py --cff-pilot output/combined/cff_check.zip`. Requires fixed_points.csv and the Lee release. The provisional results are output/combined/cff_pilot.csv and cff_pilot.png. See the audit for integration warnings and follow-up checks.
+
+## CFF tolerance check on the same 12 Lee points
+
+Run on ifarm2401 in tcsh after updating the checkout. Use a new output directory for any repeats. GK16 runs first, then VGG99. Each invocation is serial with a ten-minute limit. No production scan.
+
+```tcsh
+cd ~/clas12_analysis_software/analysis_scripts/proton_emff_bh && python3 -u evaluate_bh_model_selection.py --cff-check /work/clas12/thayward/CLAS12_exclusive/bh52/results/phi_mapping_validation/clas12/scan_points.csv --cff-stability --kinematics-cache output/combined/fixed_points.csv --partons-sif ~/clas12_analysis_software/analysis_scripts/dvcs_cross_section/external_scripts/partons_v4.sif --outdir /work/clas12/thayward/CLAS12_exclusive/bh52/cff12_stability --run-partons
+```
+
+On the Mac retrieve the archive even if the diagnostic VGG99 runs failed. Keep the default cff_check.zip.
+
+```sh
+cd ~/Documents/Research.nosync/clas12_analysis_software/analysis_scripts/proton_emff_bh && scp ifarm2401:/work/clas12/thayward/CLAS12_exclusive/bh52/cff12_stability/cff_stability.zip output/combined/
+python3 proton_emff.py --cff-pilot output/combined/cff_check.zip --cff-stability output/combined/cff_stability.zip
+```
+
+Check logs for applied settings and convergence before interpreting output/combined/cff_stability.csv. Identical outputs may indicate ignored XML parameters.
+
 ## PARTONS BH check before production
 
 Place phi_mapping_pointwise.csv from the CLAS12 angle scan beside output/combined/fixed_points.csv and run `python3 proton_emff.py --partons-bh-check`. See output/combined/partons_bh_check.csv and the audit following Step 54. Full Step 52 injection still requires the same Kelly BH. The present scan fails that test.

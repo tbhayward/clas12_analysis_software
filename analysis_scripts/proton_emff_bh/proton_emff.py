@@ -3,6 +3,7 @@ Run python3 proton_emff.py. See AUDIT.md for selections and uncertainty conventi
 """
 
 import math
+import re
 from copy import copy
 from argparse import ArgumentParser
 from concurrent.futures import ProcessPoolExecutor
@@ -299,6 +300,14 @@ def theory_point(row, phi, energy=None):
     return pt
 
 
+CFF_TERMS = ("H", "E", "Ht", "Et")
+
+
+def cff_values(source, pt):
+    return {part+term: float(getattr(source, part+term)(pt))
+            for term in CFF_TERMS for part in ("Re", "Im")}
+
+
 def predict_setting(row, phi, energy=None, *, model=km15):
     """One fixed (E, xB, Q², t), many BMK angles. Return cross sections in nb/GeV⁴."""
     pt = theory_point(row, phi, energy)
@@ -307,13 +316,11 @@ def predict_setting(row, phi, energy=None, *, model=km15):
     if model is not km15:
         # Swap only the eight leading-twist CFFs. Compute them once per setting,
         # since all azimuths share them. Never overwrite the baseline instance.
-        source, model = model, copy(km15)
+        values = model if isinstance(model, dict) else cff_values(model, pt)
+        model = copy(km15)
         model.m = model
-        for term in ("H", "E", "Ht", "Et"):
-            for part in ("Re", "Im"):
-                key = part + term
-                value = getattr(source, key)(pt)
-                setattr(model, key, lambda pt, value=value: value)
+        for key, value in values.items():
+            setattr(model, key, lambda pt, value=value: value)
     reference = model.XUU(pt)
     flux = model.PreFacSigma(pt)
     dvcs = flux * model.TDVCS2unp(pt)
@@ -2508,6 +2515,160 @@ def radius_pair(sample):
     return {f"r{ch}": fits[m][f"r{ch}_fm"] for ch, m in PRIMARY.items()}
 
 
+def read_cff_log(archive, name, points, tol=None):
+    """Require one LO task, its printed kinematics and four complex CFFs per point."""
+    tag = f"{name}_{tol}" if tol else name
+    xml = ElementTree.fromstring(archive.read(tag+".xml"))
+    raw = archive.read(tag+".log").decode()
+    tasks = xml.findall("task")
+    _, *blocks = raw.split("(DVCSCFFStandard::configure) qcd_order_type configured with value = LO")
+    if (len(blocks) != len(points) or len(tasks) != 2*len(points) or
+            "[ERROR]" in raw or "Closed properly" not in raw):
+        raise ValueError(f"Invalid or incomplete {name} run")
+    rows = []
+    for i, (r, block) in enumerate(zip(points.itertuples(), blocks)):
+        task, echo = tasks[2*i:2*i+2]
+        params = {v.get("name"): v.get("value") for v in task.findall("computation_configuration/module/param")}
+        expected = {"qcd_order_type": "LO"}
+        if tol:
+            expected.update(absoluteTolerance=tol, relativeTolerance=tol)
+        if params != expected:
+            raise ValueError(f"Unexpected CFF settings for {tag}")
+        gpd = task.find('.//module[@type="GPDModule"]')
+        if (gpd.get("name") != "GPD"+name or "GPDModule = GPD"+name not in block
+                or task.find('.//module[@type="DVCSConvolCoeffFunctionModule"]').get("name") != "DVCSCFFStandard"
+                or echo.get("method") != "printResults" or block.count("DVCSConvolCoeffFunctionResult ") != 1):
+            raise ValueError(f"Check model or result count at {r.point_id}")
+        if name == "VGG99":
+            settings = {v.get("name"): v.get("value") for v in gpd}
+            if settings != {"setName": "MSTW2008nlo68cl", "member": "0"}:
+                raise ValueError("Unexpected VGG99 PDF settings")
+        expected = [r.xi, -r.t_abs, r.Q2, r.Q2, r.Q2]
+        sent = {v.get("name"): float(v.get("value")) for v in task.find("kinematics")}
+        printed = re.findall(r"(xi|t|Q2|muF2|muR2): (\S+) \[", block)
+        reported = {k.lower(): float(v) for k, v in printed}
+        keys = ["xi", "t", "Q2", "MuF2", "MuR2"]
+        for values in ([sent[k] for k in keys], [reported[k.lower()] for k in keys]):
+            np.testing.assert_allclose(values, expected, rtol=1e-11, atol=0)
+        components = re.findall(r"^CFF (\w+): Re: (\S+) Im: (\S+)", block, re.M)
+        if len(components) != 4 or {c[0] for c in components} != set(CFF_TERMS):
+            raise ValueError(f"Missing or duplicate {name} CFF at {r.point_id}")
+        values = {part+term: float(value) for term, real, imag in components
+                  for part, value in (("Re", real), ("Im", imag))}
+        if not np.isfinite(list(values.values())).all():
+            raise ValueError(f"Nonfinite {name} CFF at {r.point_id}")
+        rows.append((values, block.count("Cannot reach tolerances")))
+    return rows
+
+
+def cff_pilot(path, stability=None):
+    """Conditional comparison in a common electron, Kelly and BM10tw2 convention."""
+    folder = OUTPUT/"combined"
+    with ZipFile(path) as archive:
+        with archive.open("points.csv") as stream:
+            points = pd.read_csv(stream)
+        if len(points) != 12 or not points.point_id.is_unique:
+            raise ValueError("Expected twelve Lee points")
+        ref = pd.read_csv(folder/"fixed_points.csv").set_index("point_id").loc[points.point_id]
+        if not ref.dataset.eq("pass1").all():
+            raise ValueError("Unexpected dataset in Lee pilot")
+        keys = ["source_row", "xB", "Q2", "t_abs", "phi_deg", "km15_bh"]
+        np.testing.assert_allclose(points[keys], ref[keys], rtol=1e-11, atol=0)
+        external = {m: read_cff_log(archive, m, points) for m in ("GK16", "VGG99")}
+    lee = load_lee().loc[ref.original_row]
+    np.testing.assert_allclose(lee[SETTING+["phi_trento_deg","ebeam"]], ref[SETTING+["phi_deg","ebeam"]])
+    local = {"KM15": km15, "KM10b": th_KM10b, "GK12": GoloskokovKrollCFF()}
+    rows = []
+    for i, r in enumerate(lee.itertuples()):
+        phi = np.array([r.phi_bmk_rad])
+        pt = theory_point(r, phi)
+        np.testing.assert_allclose(pt.xi, points.xi.iloc[i], rtol=1e-12, atol=0)
+        bh = points.km15_bh.iloc[i]
+        inputs = {m: (cff_values(src, pt), None) for m, src in local.items()}
+        inputs.update({m: results[i] for m, results in external.items()})
+        for name, (values, warnings) in inputs.items():
+            calc = predict_setting(r, phi, model=values).iloc[0]
+            if name in local:
+                key = "km15_ep" if name == "KM15" else name
+                np.testing.assert_allclose(calc.ep, ref[key].iloc[i], rtol=1e-9, atol=0)
+            # Suppress only complex E, leaving axial Et and the elastic current intact.
+            no_e = predict_setting(r, phi, model=dict(values, ReE=0., ImE=0.)).iloc[0]
+            net = 1-bh/calc.ep
+            rows.append(dict(**points.iloc[i].to_dict(), model=name, warnings=warnings,
+                             **values, **calc.to_dict(), net=net, passed=abs(net)<=.05,
+                             data=r.cross_section, data_over_ep=r.cross_section/calc.ep,
+                             noE_dvcs=no_e.dvcs, noE_int=no_e.interference, noE_ep=no_e.ep,
+                             noE_net=1-bh/no_e.ep))
+    result = pd.DataFrame(rows)
+    result.to_csv(folder/"cff_pilot.csv", index=False)
+    print("Provisional signed non-BH fraction (%)")
+    print((100*result.pivot(index="source_row", columns="model", values="net")).round(2))
+    plot_cff_pilot(result)
+    if stability:
+        compare_tolerances(stability, points, lee, result)
+    return result
+
+
+def compare_tolerances(path, points, lee, baseline):
+    """Compare requested settings to the pilot and each other, preserving signed shifts."""
+    rows = []
+    with ZipFile(path) as archive:
+        with archive.open("points.csv") as stream:
+            pd.testing.assert_frame_equal(pd.read_csv(stream), points)
+        for model in ("GK16", "VGG99"):
+            ref = baseline[baseline.model == model].set_index("point_id")
+            runs = {"default": ref}
+            for tol in ("1e-4", "1e-7"):
+                try:
+                    blocks = read_cff_log(archive, model, points, tol)
+                except (ValueError, KeyError, AssertionError) as error:
+                    if model == "GK16":
+                        raise
+                    print(f"VGG99 {tol} unavailable: {error}")
+                    continue
+                trials = []
+                for r, (values, warnings) in zip(lee.itertuples(), blocks):
+                    pred = predict_setting(r, np.array([r.phi_bmk_rad]), model=values).iloc[0]
+                    trials.append(dict(**values, **pred.to_dict(), warnings=warnings))
+                test = pd.DataFrame(trials, index=points.point_id)
+                test["net"] = 1-ref.km15_bh/test.ep
+                test["passed"] = test.net.abs() <= .05
+                for label, base in runs.items():
+                    fields = [p+t for t in CFF_TERMS for p in ("Re", "Im")] + ["dvcs", "interference", "ep"]
+                    diff = (test[fields]-base[fields]).add_prefix("delta_")
+                    diff = diff.assign(model=model, source_row=ref.source_row, base=label, trial=tol,
+                        warnings=test.warnings, base_warnings=base.warnings, net=test.net, base_net=base.net,
+                        shift_pp=100*(test.net-base.net), flipped=test.passed != base.passed)
+                    rows.append(diff)
+                    print(model, label, "to", tol, "max net shift (pp)", diff.shift_pp.abs().max(),
+                          "flips", diff.flipped.sum())
+                    if not diff.filter(like="delta_").to_numpy().any():
+                        print("Identical values: check runtime tolerance support before inferring convergence.")
+                runs[tol] = test
+    pd.concat(rows).to_csv(OUTPUT/"combined"/"cff_stability.csv")
+
+
+def plot_cff_pilot(result):
+    """Show the two rows responsible for changes to the KM15 classification."""
+    fig, axes = panels(1, 2, "Lee   /   Two changes in BH classification",
+                       "Common Kelly form factors   •   Shading marks the ±5% cut on the net contribution. PARTONS integration warnings remain.")
+    fig.set_size_inches(13, 5.4)
+    fig.subplots_adjust(top=.75, bottom=.19, wspace=.17)
+    for ax, row in zip(axes, [677, 675]):
+        g = result[result.source_row == row]
+        ax.axhspan(-5, 5, color="#e7f3ed")
+        ax.axhline(0, color="gray", lw=.8)
+        x = np.arange(len(g))
+        ax.bar(x-.17, 100*g.dvcs/g.ep, .34, color=BLUE, label="DVCS")
+        ax.bar(x+.17, 100*g.interference/g.ep, .34, color=ORANGE, label="Interference")
+        ax.scatter(x, 100*g.net, marker="D", color="#151515", zorder=3, label="Net")
+        ax.set(xticks=x, xticklabels=g.model, ylim=(-19,24),
+               title=f"Row {row}     |t| = {g.t_abs.iloc[0]:.3f} GeV²")
+    axes[0].set_ylabel("Fraction of total cross section (%)")
+    fig.legend(*axes[0].get_legend_handles_labels(), loc="lower center", ncol=3, frameon=False)
+    save(fig, "cff_pilot.png", "combined")
+
+
 def partons_bh_check():
     """Compare the angular scan with native elastic curves, without using measured yields."""
     folder = OUTPUT/"combined"
@@ -3945,12 +4106,20 @@ def main():
     parser.add_argument("--profile-coverage", action="store_true", help="validate profiles on 200 paired draws per elastic input")
     parser.add_argument("--wide-profile-coverage", action="store_true", help="test profiles on the 144 wide synthetic inputs")
     parser.add_argument("--contamination", action="store_true", help="noiseless KM15 component tests on fixed BH selections")
+    parser.add_argument("--cff-stability", type=Path, help="compare tolerance ZIP against --cff-pilot")
+    parser.add_argument("--cff-pilot", type=Path, help="compare 12 Lee settings from a PARTONS CFF ZIP")
     parser.add_argument("--partons-bh-check", action="store_true", help="check the cached CLAS12 angular scan against elastic models")
     parser.add_argument("--universality", action="store_true", help="match residuals using saved Step 45 fit and data tables")
     parser.add_argument("--lee-disagreement", action="store_true", help="score Lee using saved Step 52 predictions")
     parser.add_argument("--fixed-models", action="store_true", help="vary CFFs with fixed KM15 masks")
     parser.add_argument("--partons-table", type=Path, help="add an aligned PARTONS table to the fixed study")
     args = parser.parse_args()
+    if args.cff_stability and not args.cff_pilot:
+        parser.error("--cff-stability requires --cff-pilot BASELINE_ZIP")
+    if args.cff_pilot:
+        cff_pilot(args.cff_pilot, args.cff_stability)
+        if not any(v for k,v in vars(args).items() if k not in ("cff_pilot", "cff_stability")):
+            return
     if args.partons_bh_check:
         partons_bh_check()
         if sum(map(bool, vars(args).values())) == 1:
@@ -4023,7 +4192,7 @@ def main():
         consistency_study(full)
         if args.case_replicas:
             case_study(full)
-    studies = {"partons_bh_check", "universality", "lee_disagreement", "fixed_models", "partons_table", "contamination", "consistency", "case_replicas", "jo_influence", "local_coverage", "pointwise",
+    studies = {"cff_stability", "cff_pilot", "partons_bh_check", "universality", "lee_disagreement", "fixed_models", "partons_table", "contamination", "consistency", "case_replicas", "jo_influence", "local_coverage", "pointwise",
                "wide_coverage", "form_factors", "elastic_selection", "compare_forms", "profile_forms", "profile_coverage", "wide_profile_coverage"}
     if any(vars(args).values()) and not any(v for k, v in vars(args).items() if k not in studies):
         return

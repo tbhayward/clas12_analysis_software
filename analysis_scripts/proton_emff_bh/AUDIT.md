@@ -1645,7 +1645,7 @@ For the second calculation use 180−φ as an artificial angle, never as the dat
 
 Maximum GV08 dipole discrepancy over both angles .000260%. VGG99 matches none. For r=PARTONS/reference, even minimizing max |r/c−1| with c=(max r+min r)/2 gives a smallest worst error .366% (Ye), above .1%. This rescaling is diagnostic only. Verify actual VGG99 process source and elastic current before interpreting the model differences. Do not change the Step 52 common-BH guard or rescale EP by a BH ratio. Native BH/EP purity can be studied separately. Changing elastic inputs also affects interference. These BH checks do not validate CFF integrals or diagnose full EP outliers.
 
-## Step 52 follow-up · GK16 and VGG99 CFF-only pilot, pending farm output
+## Step 52 follow-up · GK16 and VGG99 CFF-only pilot, setup
 
 Goal: separate changes in the Compton form factors from elastic and process conventions. The evaluator's --cff-check mode reuses the exact 12 Lee points of the original angular scan. Match original scan_points.csv by ordered point ID, source row, coordinates and reference BH. The observed phi is a label only. Use xi=xB/(2−xB) (checked against the local GeParD DataPoint for all 12), signed t, Q² and MuF2=MuR2=Q². Use DVCSCFFStandard LO with GPDGK16 and GPDVGG99 (MSTW2008nlo68cl, member 0). Use the same module XML as the existing evaluator. No BH, elastic form factors, measured yields, or process-specific EP calculations enter the pilot.
 
@@ -1653,4 +1653,36 @@ The official example pairs each computeSingleKinematic task with printResults on
 
 Local tests: all 24 XML evaluations and 24 print tasks checked with the returned identity scan. Confirmed unchanged observable XML for four existing calculations, rejected mismatched coordinates and exercised mock packaging and timeout handling. No farm execution by the assistant.
 
-Pending: inspect cff_check.zip for 12 results per model, align printed kinematics, identify total complex H, E, H tilde and E tilde, check for missing/nonfinite values and tolerance warnings. Do not assume absent components are zero. Verify sign, normalization and xi conventions before inserting into the same Kelly + BM10tw2 implementation as Step 52. Check stability of any flagged integrals before scaling up. Keep the pure-BH check and the native PARTONS BH/EP comparison separate.
+Initial checklist: inspect cff_check.zip for 12 results per model, align printed kinematics, identify total complex H, E, H tilde and E tilde, check for missing/nonfinite values and tolerance warnings. Do not assume absent components are zero. Verify sign, normalization and xi conventions before inserting into the same Kelly + BM10tw2 implementation as Step 52. Check stability of any flagged integrals before scaling up. Keep the pure-BH check and the native PARTONS BH/EP comparison separate.
+
+## Step 52 follow-up · Twelve-point CFF comparison with common Kelly inputs
+
+Run `python3 proton_emff.py --cff-pilot output/combined/cff_check.zip`. PARTONS 5.0.0 revision 1ad0b7d3bf62328f564c4ded06793e5feed00d4f. The ZIP supplies 12 Lee rows selected for azimuthal coverage, two XML configurations and two logs. Confirm IDs against fixed_points.csv, original Lee coordinates and angles, printed and XML xi, signed t and Q²=μF²=μR², GPD modules, LO and VGG99 PDF settings. Both processes closed normally. All 24 blocks contain exactly one finite complex H, E, Ht and Et. Retain labels and signs without extra factors. Ht and Et denote the axial CFFs. Test malformed duplicate labels, changed scales and nonfinite inputs by rejection.
+
+The 60 rows of cff_pilot.csv give Kelly BH (km15_bh), DVCS, signed interference, electron total ep, unscaled data/ep, net=(D+I)/ep, passed=|net|≤.05 and CFFs. Blank warnings for local models mean no PARTONS log. Common GeParD BM10tw2, measured energies and BMK angles as in Step 52. Profile no normalizations and do not alter the main mask. Pilot row 675 lies above the main selection's maximum |t|. No ranking from this small angle scan.
+
+Checks: all 36 local totals reproduce the Step 52 cache to 1e−9 relative. Verified the BH decomposition and helicity average for each result. Separately evaluated the twist-two DVCS bilinear from four complex inputs and checked that reversing all eight signs leaves D unchanged and reverses I for all 60. Maximum absolute GK12–GK16 differences are 1.50e−7 in ReHt, 4.0e−15 in ImHt and 5.0e−14 in ImEt. This supports the direct mapping but does not independently establish every convention. The unpolarized comparison alone cannot resolve simultaneous complex conjugation.
+
+**Convergence remains open.** Each GK16 block has four DExpIntegrator1D warnings (48 total). VGG99 has 474–3584 per block (14751 total). Neither has logged errors. Warning counts do not measure numerical bias. Before production repeat selected points varying integration settings or use an independent evaluation, comparing all components and their propagated net fractions. No baseline numerical correction.
+
+**Selection.** The five models accept 115, 322 and 452. KM15 and KM10b additionally accept 677, GK12 and GK16 additionally accept 675. VGG99 accepts only the common three. All five reject the other seven. At row 677, KM15 Case B has D/ep=13.01% and I/ep=−14.96% vs GK16 12.22% and −0.53%. See cff_pilot.png. GK16/GK12 absolute fractional differences in total have median .119% and maximum 4.179% at 1100. Replacing only GK16 complex Et with GK12 at 1100 moves ep from .020667 to .019809 (GK12 .01984). At 875 VGG99 E=15.063−30.086i. Substituting only GK16 E=−1.433+.343i moves VGG99 net from 42.42% to 19.73%. Reproduce these two diagnostic substitutions by taking ReEt/ImEt or ReE/ImE from the corresponding CSV donor row and evaluating predict_setting on that Lee row with all other CFF values unchanged. Neither substitution is an estimator or a determination of the warning source.
+
+## Numerical sensitivity pilot · E removal and requested CFF tolerances
+
+Treat GK16 as the primary GK comparison if stable. GK12 is a cross-check from the same model family. VGG99 is diagnostic only.
+
+For the original 60 predictions set ReE and ImE to zero simultaneously leaving H, Ht, Et and the Kelly elastic proton current fixed. The noE columns in cff_pilot.csv give DVCS, interference, EP and signed net fraction with this change. This is a conditional sensitivity test. It removes E cross terms so it is not a unique additive decomposition. In BM10tw2, the unpolarized interference combination includes −t F2 E/(4 Mp²). The small coefficient suppresses E at low transfer but does not bound its magnitude. Compare absolute percent changes 100 |noE/full−1| separately for D and EP.
+
+| Model | Median D % | Median EP % | Maximum EP % |
+|---|---:|---:|---:|
+| KM15 |1.269|1.508|4.246|
+| KM10b |3.567|2.435|9.666|
+| GK12 |1.108|1.620|5.364|
+| GK16 |.920|1.517|4.921|
+| VGG99 |5.205|1.524|29.700|
+
+No 5% net classifications change in the pilot. VGG99 row 875 D falls 87.29%, EP falls 29.70%, net falls from 42.42% to 18.10%. GK16 row 677 net changes from 11.69% to 12.61%. These numbers do not resolve numerical convergence.
+
+**Pending farm comparison.** Keep the pilot ZIP as default. The new --cff-stability mode requests absoluteTolerance and relativeTolerance together at 1e−4 and 1e−7 on DVCSCFFStandard only. See https://partons.cea.fr/numa/doc/html/classNumA_1_1Integrator1D.html and https://partons.cea.fr/partons/doc/html/classPARTONS_1_1DVCSCFFStandard.html . The chosen settings span three orders of magnitude. No assumption about defaults, XML forwarding in version 5, or independent nested GPD integration settings. Inspect actual logs for acknowledgement and any errors. A warning count is not a numerical error bar. Require evidence that settings were active before claiming stability. Even when active, agreement at two settings is a sensitivity check rather than a proof.
+
+Compare default to both settings and 1e−4 to 1e−7 at fixed point IDs. cff_stability.csv records trial minus base for each of eight real CFF components and D, I and EP in original units, plus 100 times the change in (D+I)/EP in percentage points, warning counts and cut flips. BH purity BH/EP shifts by the opposite amount. No measured data used to choose settings. Review the largest changes and distances to the 5% cut, particularly 677, 675, 875 and 1100. The twelve settings cannot exclude migrations near 5% elsewhere. Local checks reproduced both default XML files byte for byte, reproduced all original pilot columns and detected intentional changes and classification flips using test copies. No farm results from this scan yet.
