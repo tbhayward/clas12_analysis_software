@@ -113,6 +113,23 @@ python3 extract_emff_from_dvcs_bh.py --outdir "$run" --bh-model-selection-result
 
 Inspect final_analysis/diagnostics under the run directory. Record the environment, input hashes, model table, seed, attempted and accepted counts, configuration and Git revisions. Never use output paths shared with the DVCS study.
 
+## Paired GK16 production after the Lee pilot
+
+Use the tracked output/combined/fixed_points.csv on both machines. Run inside tmux on ifarm2401 after pulling. Use a fresh output directory. Omit --run-partons for XML preparation only, using a separate directory.
+
+```tcsh
+cd ~/clas12_analysis_software/analysis_scripts/proton_emff_bh && python3 -u evaluate_bh_model_selection.py --gk16-production --kinematics-cache output/combined/fixed_points.csv --partons-sif ~/clas12_analysis_software/analysis_scripts/dvcs_cross_section/external_scripts/partons_v4.sif --outdir /work/clas12/thayward/CLAS12_exclusive/bh52/gk16_full --run-partons
+```
+
+Expect 16 sequential logs, eight default and eight with both tolerances set to 1e-7. Each batch has a 600 s limit. On failure inspect the last log and any gk16.partial.zip. Use only the complete gk16.zip on the Mac.
+
+```sh
+cd ~/Documents/Research.nosync/clas12_analysis_software/analysis_scripts/proton_emff_bh && scp ifarm2401:/work/clas12/thayward/CLAS12_exclusive/bh52/gk16_full/gk16.zip output/combined/
+python3 proton_emff.py --gk16-production output/combined/gk16.zip
+```
+
+Review output/combined/gk16_cffs.csv and gk16_points.csv as described in AUDIT.md before using predictions in a fit. The older pilot and full EP commands below are separate studies.
+
 ## CFF-only validation on the original twelve Lee points
 
 After pushing and pulling on development, run inside the ifarm2401 tmux session. This reads the prior scan and writes a new directory. For a repeat, choose a fresh directory and adjust the retrieval path too. Omitting --run-partons writes XML only.
@@ -146,7 +163,7 @@ cd ~/Documents/Research.nosync/clas12_analysis_software/analysis_scripts/proton_
 python3 proton_emff.py --cff-pilot output/combined/cff_check.zip --cff-stability output/combined/cff_stability.zip
 ```
 
-Check logs for applied settings and convergence before interpreting output/combined/cff_stability.csv. Identical outputs may indicate ignored XML parameters.
+See the GK16 production readiness section of AUDIT.md for the returned scan. In output/combined/cff_stability.csv, ep_change_pct is the relative EP change in percent and margin_pp is the baseline distance to the cut in percentage points. Identical outputs may indicate ignored XML parameters.
 
 ## PARTONS BH check before production
 

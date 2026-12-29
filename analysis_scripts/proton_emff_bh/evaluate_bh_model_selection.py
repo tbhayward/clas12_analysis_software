@@ -293,9 +293,9 @@ def apply_dataset_phi_mappings(
     return out
 #enddef
 
-def load_points_from_cache(cache: Path) -> pd.DataFrame:
+def load_points_from_cache(cache: Path, *, precision=None) -> pd.DataFrame:
     """Read and validate the exact experimental-point cache."""
-    df = pd.read_csv(cache)
+    df = pd.read_csv(cache, float_precision=precision)
     required = {
         "point_id", "dataset", "source_row", "xB", "Q2",
         "t_abs", "phi_deg", "ebeam", "km15_ep", "km15_bh",
@@ -987,7 +987,24 @@ def cff_check(points, args, outdir):
         raise ValueError("Expected 12 spacelike Lee settings")
     pd.testing.assert_frame_equal(sample[keys], prior[keys], check_dtype=False,
                                   rtol=1e-12, atol=1e-14)
-    sample = sample[keys].copy()
+    levels = ("1e-4", "1e-7") if args.cff_stability else (None,)
+    name = "cff_stability" if args.cff_stability else "cff_check"
+    return run_cff(sample[keys].copy(), args, outdir, name, product(("GK16", "VGG99"), levels))
+
+
+def gk16_production(points, args, outdir):
+    """Preserve first occurrence order. Only the CFFs are shared across angles."""
+    keys = ["xB", "Q2", "t_abs"]
+    sample = points.drop_duplicates(keys)[["point_id", *keys]].reset_index(drop=True)
+    if (len(points), len(sample)) != (6477, 1004) or not (sample.t_abs > 0).all():
+        raise ValueError("Check the Step 52 six-experiment input before production")
+    sample["batch"] = sample.index // 128
+    print(f"[GK16] {len(points)} rows -> {len(sample)} settings x 2, serial batches of up to 128")
+    return run_cff(sample, args, outdir, "gk16", [("GK16", None), ("GK16", "1e-7")])
+
+
+def run_cff(sample, args, outdir, name, configs):
+    """Pilot and production use the same LO tasks, timeouts and raw log format."""
     sample["xi"] = sample.xB/(2-sample.xB)
     sif = Path(args.partons_sif).expanduser().resolve()
     project = Path(args.partons_project).expanduser().resolve()
@@ -998,13 +1015,18 @@ def cff_check(points, args, outdir):
     outdir = outdir.resolve()
     outdir.mkdir(parents=True, exist_ok=False)
     sample.to_csv(outdir/"points.csv", index=False)
+    if name == "gk16":
+        # Tie both settings to the exact tracked input used on the farm.
+        digest = hashlib.sha256(Path(args.kinematics_cache).read_bytes()).hexdigest()
+        (outdir/"input.sha256").write_text(digest+"\n")
     failed = []
-    levels = ("1e-4", "1e-7") if args.cff_stability else (None,)
-    # Finish both GK16 settings before the optional VGG99 diagnostic.
-    for model, tol in product(("GK16", "VGG99"), levels):
+    batches = list(sample.groupby("batch")) if "batch" in sample else [(None, sample)]
+    for (model, tol), (batch, group) in product(configs, batches):
         module = _cff_module_xml("GPD"+model, tol)
         tag = f"{model}_{tol}" if tol else model
-        tasks = "\n".join(_cff_task(row, module) for row in sample.itertuples())
+        if batch is not None:
+            tag += f"_{batch:03d}"
+        tasks = "\n".join(_cff_task(row, module) for row in group.itertuples())
         xml = outdir/f"{tag}.xml"
         xml.write_text('<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>\n'
                        f'<scenario date="2026-12-26" description="{tag} LO CFF check">\n'
@@ -1014,7 +1036,7 @@ def cff_check(points, args, outdir):
             continue
         cmd, env = _partons_command(xml, project, str(sif), args.partons_executable)
         log = xml.with_suffix(".log")
-        print(f"[CFF] {tag}, 12 points, 10 minute limit. Live log: {log}", flush=True)
+        print(f"[CFF] {tag}, {len(group)} points, 10 minute limit. Live log: {log}", flush=True)
         with log.open("w") as stream:
             proc = subprocess.run(["timeout", "-k", "10s", "600s", *cmd], env=env,
                                   stdout=stream, stderr=subprocess.STDOUT)
@@ -1025,20 +1047,20 @@ def cff_check(points, args, outdir):
             mentions = [line for line in raw.splitlines() if "tolerance" in line.lower()
                         and PARTONS_INTEGRATOR_WARNING not in line]
             print(f"[CFF] {tag} tolerance log sample: {mentions[:2] or 'no explicit acknowledgement'}")
-        # Log format may differ by release. Count print calls as a diagnostic only.
+        # The pilot produced one print marker per task. Stop on a truncated batch.
         prints = raw.count("::printResultListBuffer)")
         print(f"[CFF] {tag} exit={proc.returncode}, errors={errors}, "
-              f"integration warnings={warnings}, print markers={prints} (expect 12)")
-        if proc.returncode or errors or "Closed properly" not in raw:
+              f"integration warnings={warnings}, print markers={prints} (expect {len(group)})")
+        if proc.returncode or errors or "Closed properly" not in raw or (batch is not None and prints != len(group)):
             failed.append(tag)
-            if proc.returncode in (124, 137):
+            if batch is not None or proc.returncode in (124, 137):
                 break
 
     if args.run_partons:
-        bundle = outdir/("cff_stability.zip" if args.cff_stability else "cff_check.zip")
+        bundle = outdir/(name + (".partial.zip" if failed and name == "gk16" else ".zip"))
         with ZipFile(bundle, "w", ZIP_DEFLATED) as archive:
             for path in outdir.iterdir():
-                if path.suffix in (".csv", ".xml", ".log"):
+                if path.suffix in (".csv", ".xml", ".log", ".sha256"):
                     archive.write(path, path.name)
         print(f"[CFF] {bundle} (raw results, component checks pending)")
         if failed:
@@ -2153,6 +2175,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="KM15/VGG99/GK16 BH-purity model-selection evaluator"
     )
+    p.add_argument("--gk16-production", action="store_true",
+                   help="Prepare paired default / 1e-7 GK16 CFFs for fixed_points.csv. Add --run-partons to execute.")
     p.add_argument("--cff-stability", action="store_true",
                    help="With --cff-check, probe two outer CFF tolerances for GK16 then VGG99")
     p.add_argument("--cff-check", type=Path, metavar="SCAN_POINTS_CSV",
@@ -2287,16 +2311,20 @@ def main(argv: List[str] | None = None) -> int:
         return 2
     #endif
 
-    points = load_points_from_cache(cache)
+    points = load_points_from_cache(cache, precision="round_trip" if args.gk16_production else None)
     print(
         f"[kinematics] loaded {len(points)} exact experimental points from {cache}"
     )
 
     if args.cff_stability and not args.cff_check:
         raise ValueError("--cff-stability requires --cff-check SCAN_POINTS_CSV")
-    if args.cff_check:
+    if args.gk16_production and args.cff_check:
+        raise ValueError("Select either pilot or GK16 production")
+    if args.cff_check or args.gk16_production:
         if args.outdir == DEFAULT_OUTDIR or args.scan_clas12_phi_only or args.validate_phi_conventions:
             raise ValueError("Use a fresh --outdir and run the CFF check separately from angle scans")
+        if args.gk16_production:
+            return gk16_production(points, args, outdir)
         return cff_check(points, args, outdir)
 
     thresholds = sorted(set(float(x) for x in args.thresholds))

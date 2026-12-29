@@ -2,6 +2,7 @@
 Run python3 proton_emff.py. See AUDIT.md for selections and uncertainty conventions.
 """
 
+import hashlib
 import math
 import re
 from copy import copy
@@ -341,14 +342,15 @@ def predict_setting(row, phi, energy=None, *, model=km15):
                              bh_kelly=bh, km15_dvcs=dvcs, km15_int=interference, km15_ep=ep))
 
 
-def predict_measured(measured, model=km15):
+def predict_measured(measured, model=km15, *, cffs=None):
     """Preserve source indices so predictions join back onto measured rows only."""
     frames = []
     for _, group in measured.groupby(["dataset", "ebeam", *SETTING]):
         row, phi = group.iloc[0], group.phi_bmk_rad.to_numpy()
-        pred = predict_setting(row, phi, model=model)
+        source = model if cffs is None else cffs[row.cff_id]
+        pred = predict_setting(row, phi, model=source)
         # Diagnostic mask only. Never overwrite the measured-energy BH weights.
-        if model is km15 and row.dataset == "jo2015":
+        if source is km15 and row.dataset == "jo2015":
             alt = predict_setting(row, phi, energy=TEST_ENERGY)
             pred["net_nonbh_frac_6GeV"] = 1 - alt.bh_kelly/alt.km15_ep
         pred.index = group.index
@@ -2515,12 +2517,15 @@ def radius_pair(sample):
     return {f"r{ch}": fits[m][f"r{ch}_fm"] for ch, m in PRIMARY.items()}
 
 
-def read_cff_log(archive, name, points, tol=None):
+def read_cff_log(archive, name, points, tol=None, batch=None):
     """Require one LO task, its printed kinematics and four complex CFFs per point."""
     tag = f"{name}_{tol}" if tol else name
+    if batch is not None:
+        tag += f"_{batch:03d}"
     xml = ElementTree.fromstring(archive.read(tag+".xml"))
     raw = archive.read(tag+".log").decode()
     tasks = xml.findall("task")
+    # Count warnings once per point before parsing the compact result sections.
     _, *blocks = raw.split("(DVCSCFFStandard::configure) qcd_order_type configured with value = LO")
     if (len(blocks) != len(points) or len(tasks) != 2*len(points) or
             "[ERROR]" in raw or "Closed properly" not in raw):
@@ -2544,6 +2549,8 @@ def read_cff_log(archive, name, points, tol=None):
             if settings != {"setName": "MSTW2008nlo68cl", "member": "0"}:
                 raise ValueError("Unexpected VGG99 PDF settings")
         expected = [r.xi, -r.t_abs, r.Q2, r.Q2, r.Q2]
+        warnings = block.count("Cannot reach tolerances")
+        block = block.split("DVCSConvolCoeffFunctionResult ", 1)[1]
         sent = {v.get("name"): float(v.get("value")) for v in task.find("kinematics")}
         printed = re.findall(r"(xi|t|Q2|muF2|muR2): (\S+) \[", block)
         reported = {k.lower(): float(v) for k, v in printed}
@@ -2557,8 +2564,64 @@ def read_cff_log(archive, name, points, tol=None):
                   for part, value in (("Re", real), ("Im", imag))}
         if not np.isfinite(list(values.values())).all():
             raise ValueError(f"Nonfinite {name} CFF at {r.point_id}")
-        rows.append((values, block.count("Cannot reach tolerances")))
+        rows.append((values, warnings))
     return rows
+
+
+def gk16_production(path):
+    """Check both GK16 runs before publishing any tables. Keep KM15 selection frozen."""
+    folder = OUTPUT/"combined"
+    cache = folder/"fixed_points.csv"
+    data = pd.read_csv(cache, float_precision="round_trip")
+    with ZipFile(path) as archive:
+        if archive.read("input.sha256").decode().strip() != hashlib.sha256(cache.read_bytes()).hexdigest():
+            raise ValueError("Farm and local fixed_points.csv differ")
+        points = pd.read_csv(archive.open("points.csv"), float_precision="round_trip")
+        keys = ["point_id", *SETTING]
+        expected = data.drop_duplicates(SETTING)[keys].reset_index(drop=True)
+        pd.testing.assert_frame_equal(points[keys], expected, check_exact=True)
+        np.testing.assert_allclose(points.xi, points.xB/(2-points.xB), rtol=1e-13, atol=0)
+        np.testing.assert_array_equal(points.batch, points.index // 128)
+        batches = list(points.groupby("batch"))
+        tags = {f"GK16{suffix}_{i:03d}.{ext}" for i, _ in batches
+                for suffix in ("", "_1e-7") for ext in ("xml", "log")}
+        names = archive.namelist()
+        tags.update({"points.csv", "input.sha256"})
+        if (len(data), len(points)) != (6477, 1004) or len(names) != len(tags) or set(names) != tags:
+            raise ValueError("Unexpected or incomplete GK16 bundle")
+
+        # The same CFFs apply across experiments, energies and angles at one triple.
+        triples = pd.MultiIndex.from_frame(points[SETTING])
+        data["cff_id"] = triples.get_indexer(pd.MultiIndex.from_frame(data[SETTING]))
+        data["t"] = -data.t_abs
+        data["phi_bmk_rad"] = np.deg2rad(180-data.phi_trento_deg)
+        tables = []
+        for label, tol in (("default", None), ("tight", "1e-7")):
+            records = []
+            for batch, group in batches:
+                records.extend(read_cff_log(archive, "GK16", group, tol, batch))
+            values, warnings = zip(*records)
+            table = pd.concat([points, pd.DataFrame(values)], axis=1)
+            tables.append(table.assign(cff_id=points.index, run=label, warnings=warnings))
+            pred = predict_measured(data, cffs=values)
+            np.testing.assert_allclose(pred.ep, data.km15_bh+pred.dvcs+pred.interference, rtol=1e-9, atol=0)
+            pred["net"] = (pred.dvcs+pred.interference)/pred.ep
+            pred["passed"] = pred.net.abs() <= .05
+            data = data.join(pred.add_prefix(label+"_"))
+            print(label, "warning counts per triple", pd.Series(warnings).value_counts().to_dict())
+
+    # Separate numerical flips from model disagreements on the identical rows.
+    data["shift_pp"] = 100*(data.tight_net-data.default_net)
+    data["ep_change_pct"] = 100*(data.tight_ep-data.default_ep)/data.default_ep
+    data["margin_pp"] = 100*(data.default_net.abs()-.05).abs()
+    data["flipped"] = data.default_passed != data.tight_passed
+    data["km15_passed"] = data.bh_case_5pct != "outside"
+    np.testing.assert_array_equal(data.km15_passed, (1-data.km15_bh/data.km15_ep).abs() <= .05)
+    data["disagree"] = data.default_passed != data.km15_passed
+    print(data.groupby("dataset")[["km15_passed", "default_passed", "tight_passed", "flipped", "disagree"]].sum())
+    print("Largest absolute changes", data[["shift_pp", "ep_change_pct"]].abs().max().to_dict())
+    pd.concat(tables).to_csv(folder/"gk16_cffs.csv", index=False)
+    data.to_csv(folder/"gk16_points.csv", index=False)
 
 
 def cff_pilot(path, stability=None):
@@ -2611,10 +2674,11 @@ def cff_pilot(path, stability=None):
 
 def compare_tolerances(path, points, lee, baseline):
     """Compare requested settings to the pilot and each other, preserving signed shifts."""
+    fields = [p+t for t in CFF_TERMS for p in ("Re", "Im")] + ["dvcs", "interference", "ep"]
     rows = []
     with ZipFile(path) as archive:
         with archive.open("points.csv") as stream:
-            pd.testing.assert_frame_equal(pd.read_csv(stream), points)
+            pd.testing.assert_frame_equal(pd.read_csv(stream), points, check_exact=True)
         for model in ("GK16", "VGG99"):
             ref = baseline[baseline.model == model].set_index("point_id")
             runs = {"default": ref}
@@ -2634,14 +2698,17 @@ def compare_tolerances(path, points, lee, baseline):
                 test["net"] = 1-ref.km15_bh/test.ep
                 test["passed"] = test.net.abs() <= .05
                 for label, base in runs.items():
-                    fields = [p+t for t in CFF_TERMS for p in ("Re", "Im")] + ["dvcs", "interference", "ep"]
                     diff = (test[fields]-base[fields]).add_prefix("delta_")
+                    # The Kelly BH cancels. Normalize to total EP, since interference can cross zero.
+                    np.testing.assert_allclose(diff.delta_ep, diff.delta_dvcs+diff.delta_interference, atol=1e-14)
                     diff = diff.assign(model=model, source_row=ref.source_row, base=label, trial=tol,
+                        ep_change_pct=100*diff.delta_ep/base.ep, margin_pp=100*(base.net.abs()-.05).abs(),
                         warnings=test.warnings, base_warnings=base.warnings, net=test.net, base_net=base.net,
                         shift_pp=100*(test.net-base.net), flipped=test.passed != base.passed)
                     rows.append(diff)
-                    print(model, label, "to", tol, "max net shift (pp)", diff.shift_pp.abs().max(),
-                          "flips", diff.flipped.sum())
+                    print(f"{model} {label} to {tol}: max |ΔEP| {diff.ep_change_pct.abs().max():.3g}%, "
+                          f"max |Δnet| {diff.shift_pp.abs().max():.3g} pp, "
+                          f"nearest cut {diff.margin_pp.min():.3f} pp, flips {diff.flipped.sum()}")
                     if not diff.filter(like="delta_").to_numpy().any():
                         print("Identical values: check runtime tolerance support before inferring convergence.")
                 runs[tol] = test
@@ -4107,6 +4174,7 @@ def main():
     parser.add_argument("--wide-profile-coverage", action="store_true", help="test profiles on the 144 wide synthetic inputs")
     parser.add_argument("--contamination", action="store_true", help="noiseless KM15 component tests on fixed BH selections")
     parser.add_argument("--cff-stability", type=Path, help="compare tolerance ZIP against --cff-pilot")
+    parser.add_argument("--gk16-production", type=Path, help="validate paired GK16 CFF production ZIP")
     parser.add_argument("--cff-pilot", type=Path, help="compare 12 Lee settings from a PARTONS CFF ZIP")
     parser.add_argument("--partons-bh-check", action="store_true", help="check the cached CLAS12 angular scan against elastic models")
     parser.add_argument("--universality", action="store_true", help="match residuals using saved Step 45 fit and data tables")
@@ -4114,6 +4182,10 @@ def main():
     parser.add_argument("--fixed-models", action="store_true", help="vary CFFs with fixed KM15 masks")
     parser.add_argument("--partons-table", type=Path, help="add an aligned PARTONS table to the fixed study")
     args = parser.parse_args()
+    if args.gk16_production:
+        if sum(map(bool, vars(args).values())) != 1:
+            parser.error("Run --gk16-production separately")
+        return gk16_production(args.gk16_production)
     if args.cff_stability and not args.cff_pilot:
         parser.error("--cff-stability requires --cff-pilot BASELINE_ZIP")
     if args.cff_pilot:
