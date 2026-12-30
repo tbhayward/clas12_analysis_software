@@ -113,6 +113,88 @@ python3 extract_emff_from_dvcs_bh.py --outdir "$run" --bh-model-selection-result
 
 Inspect final_analysis/diagnostics under the run directory. Record the environment, input hashes, model table, seed, attempted and accepted counts, configuration and Git revisions. Never use output paths shared with the DVCS study.
 
+## Step 66 — numerical freeze for the first draft
+
+Start in [output/combined/draft_v1](output/combined/draft_v1). Use these prescription A results in place of the historical Step 48 profiles. The paired comparison always means Full minus Without Lee. The audit gives the equations, model qualifications, validation and a manuscript table.
+
+Run `python3 proton_emff.py --freeze-draft` locally in a clean output tree after preparing the six dataset data.csv tables and the Step 52-series gk16_points.csv, Step 59 radius_calibration_draws.csv.gz, Step 60 contamination_replicas.csv and Step 65 form_directions.csv under output/combined. Use the same input versions throughout. The script recomputes the reduced samples, reuses the Full replica tables and profiles both experimental fits. It refuses to overwrite draft_v1. For a replay preserve that folder separately first. As with other output, this local snapshot is Git-ignored.
+
+| File in draft_v1 | Use |
+|---|---|
+| radii.csv, calibration.csv | Central values, χ², degrees of freedom, local widths and signed-error interval calibration. Use Studentized for the nominal conditional interval. |
+| fit_parameters.csv, normalizations.csv | Shape coefficients and upper covariance triangles, counts and fitted scale factors for each experiment. Blank fields belong to the other family. |
+| form_profiles.csv and .png | Physical GE and GM and normalized ratio at 81 transfers. The PNG upper middle panel divides GM by μp. |
+| form_contours.csv and .png | Joint nominal 68.27% and 95% profiles at six transfers. CSV coordinates are physical. The PNG origin is Full for both samples. |
+| directions.csv | Fixed Step 65 fractional axes and conditional profile limits in percentage points. |
+| sensitivity.csv, synthetic_lee.csv | Paired Kelly injections and synthetic pure-BH checks of the observed Lee shifts. |
+| manifest.json | SHA-256 of the script, ten inputs relative to output/, and eleven products relative to draft_v1/, plus software versions. |
+
+## Step 65 — best constrained form-factor combination and revised low-transfer pilot
+
+Run `python3 proton_emff.py --form-directions` locally after Step 62. With the same six input tables, the saved hall_fits.csv supplies the paired comparisons. Start with output/combined/form_directions.png, then form_directions.csv. The axes are frozen using the expected Full covariance under Kelly. The reported intervals are conditional pointwise profiles. See [Step 65 in AUDIT.md](AUDIT.md#step-65--sachs-directions-and-projected-statistics).
+
+For the separate v9 projection, use the private supplemental PDF locally. Use Poppler layout text, which keeps each measurement on one line. The original CSV pilot still works independently.
+
+`/Users/tbhayward/.cache/codex-runtimes/codex-primary-runtime/dependencies/native/poppler/poppler/bin/pdftotext -layout "/Users/tbhayward/Desktop/PRL_Draft_AND_Supplemental.pdf-7030463-2026-12-14-v9.pdf" /private/tmp/alvarado_v9_layout.txt`
+
+`python3 proton_emff.py --low-t-pilot /private/tmp/alvarado_v9_layout.txt`
+
+Read projected_stats.csv and projected_radii.csv in output/combined. Stat fractions are dimensionless. The reference with added = 0 uses only existing measurements. Positive added counts denote simulations. The draft inputs and projected measurements do not enter the experimental extraction.
+
+## Step 64 — rerank the Saylor scans inside each replica
+
+Run `python3 proton_emff.py --scan-replicas` locally with the Step 62 inputs. Three workers rerun the same paired experiments. Each ranks single scans by cost decrease and jointly refits the two leaders. In output/combined/scan_replicas.csv the S columns are individual cost decreases. The drop columns are the new fit after omitting both. The data row has replica −1. See scan_replicas.png and [Step 64 in AUDIT.md](AUDIT.md#step-64--saylor-scan-search).
+
+Optional design exercise from the same directory in the analysis checkout, using bin centers from the sibling project.
+
+`python3 proton_emff.py --low-t-pilot ../dvcs_cross_section/imports/sebastian_tableII_binning.csv`
+
+In output/combined/low_t_pilot.csv group signed errors by source, channel, added and scale (blank for the reference). Use the square root of mean squared error. This is an illustrative future cross-section design. No measured asymmetries enter.
+
+## Step 63 — Saylor Case B and Hall A settings
+
+Run `python3 proton_emff.py --setting-influence` locally with the six saved data.csv files. This uses experimental cross sections and the Step 62 fit. It leaves the nominal selection unchanged.
+
+In output/combined, open setting_influence.png. In setting_influence.csv filter selection = Full, then sort one side and level at a time by drop_cost or drop_gap50. Positive values mean the statistic fell after refitting. The dataset_B level removes only Case B. The Without Saylor baseline removes all 142 Saylor rows. Match omitted IDs to exact or block in setting_rows.csv for the original angles and residuals. See [Step 63 in AUDIT.md](AUDIT.md#step-63--saylor-case-b-and-hall-a-settings) for the scan definitions, joint omissions and checks.
+
+## Step 62 — paired calibration of CLAS and Hall A differences
+
+Run `python3 proton_emff.py --hall-replicas` locally. Requires the six saved data.csv files and output/combined/gk16_points.csv. Uses the Step 60 seed and prescription A. All draws are generated before any rows are removed. No farm run or stored replica files are required.
+
+Under output/combined, start with hall_replicas.png. In hall_summary.csv compare statistic = cost and gap_0.50. Each row has 200 draws. ge_with_cost_n counts simultaneous upper-tail hits. In hall_contrasts.csv match rows by source and replica. Saylor change is Full minus Without Saylor. hall_fits.csv stores the individual fits, alternate solutions and electric boundary flags. See [Step 62 in AUDIT.md](AUDIT.md#step-62--calibrating-the-clas-and-hall-a-disagreement) before interpreting the counts.
+
+## Step 61 — which measurements move the form-factor ratio?
+
+Run `python3 proton_emff.py --ratio-influence` locally with the six saved data.csv tables. Under prescription A this refits IP2/CF2 to the data and noiseless Kelly BH on each subset. No replica or PARTONS files are required.
+
+In output/combined open ratio_influence.png, then filter ratio_influence.csv to t_abs = 0.50 for the main comparison. ratio_data_pct and ratio_control_pct are deviations from exact Kelly. shift_pp is the data change from Full in percentage points. delta_chi2 fixes only the ratio to Kelly at that transfer. Use ratio_influence_fits.csv for whole-curve comparisons and scale pulls. See [Step 61 in AUDIT.md](AUDIT.md#step-61--which-measurements-move-the-form-factor-ratio) for the shared-bin tests and limitations.
+
+## Step 60 — paired contamination tests with Kelly
+
+Run `python3 proton_emff.py --contamination-replicas` locally with the six saved data.csv files, output/combined/gk16_points.csv and output/combined/radius_calibration.csv from Step 59. Reuse 200 prescription A draws on all 1,176 KM15-selected rows. Fit pure BH to each of three sources (BH, KM15 total, GK16 total). Only the injected signal changes. No new PARTONS run.
+
+Under output/combined start with contamination_replicas.png and contamination_forms.png. Use contamination_summary.csv for radii and frozen interval coverage, contamination_forms.csv for pointwise deviations from Kelly, and contamination_replicas.csv for coefficients and noise IDs. Pair by channel and replica. See [Step 60 in the review record](AUDIT.md#step-60--can-coherent-contamination-explain-the-experimental-fits) for units and limitations.
+
+## Step 59 — recalibrate asymmetric radius intervals
+
+Run `python3 proton_emff.py --radius-calibration` locally with the six saved data.csv files and output/combined/case_intervals.csv from Step 43. Eight local workers fit the two primary estimators with prescription A. The 144 calibration configurations use 200 shared draws each. Two separate checks use fresh noise at the Step 44 radius pair and above the grid. No PARTONS input is required.
+
+In output/combined, radius_calibration.png compares coverage. In radius_calibration.csv, filter split to Grid, Held shape, Local or Upper. The data endpoints use the full calibration and repeat across splits. radius_calibration_cells.csv gives the individual truth configurations. radius_calibration_draws.csv.gz keeps both fits and replica IDs. See Step 59 in [AUDIT.md](AUDIT.md) for definitions, limitations and signs. These pure-BH checks do not establish a total uncertainty.
+
+## Step 58 — paired normalization replicas
+
+Run `python3 proton_emff.py --normalization-replicas` locally with the six saved data.csv tables. No Step 57 outputs or PARTONS files are needed. The 200 Kelly draws are paired across the two Georges assumptions and all five fits. Prescription A (1.6%) is the working baseline. The earlier steps and saved products retain their recorded assumptions.
+
+In output/combined, use normalization_pairing.png to follow individual draws and normalization_replicas.png to compare RMSE and local coverage. In normalization_summary.csv filter both source (generated) and mode (fitted) to `Georges 1.6%` for the matched baseline. Radius errors are in fm. Form-factor errors are relative percentages at six |t| values. Use normalization_replicas.csv for the fitted coefficients, draw IDs and competing solutions. Read Step 58 in [AUDIT.md](AUDIT.md) before interpreting these conditional uncertainties.
+
+## Step 57 — normalization response and measured radius profiles
+
+```sh
+python3 proton_emff.py --normalization
+```
+
+Local only. Requires the six saved experiment data.csv tables and import/E12-06-114.xlsx. Uses the existing 1,176 KM15 rows. In output/combined, normalization_scan.csv and .png vary the common cross-section scale of pure Kelly BH. normalization_fits.csv holds measured best fits, including the Georges checks. normalization_contours.csv and .png give joint profiled thresholds. The scale multiplies theory. See AUDIT.md for the optional Georges variance assignments, the meaning of each field and the unresolved covariance question. Earlier fit products and selections stay unchanged.
+
 ## Paired GK16 production after the Lee pilot
 
 Use the tracked output/combined/fixed_points.csv on both machines. Run inside tmux on ifarm2401 after pulling. Use a fresh output directory. Omit --run-partons for XML preparation only, using a separate directory.
@@ -128,7 +210,7 @@ cd ~/Documents/Research.nosync/clas12_analysis_software/analysis_scripts/proton_
 python3 proton_emff.py --gk16-production output/combined/gk16.zip
 ```
 
-Review output/combined/gk16_cffs.csv and gk16_points.csv as described in AUDIT.md before using predictions in a fit. The older pilot and full EP commands below are separate studies.
+The command writes gk16_cffs.csv and gk16_points.csv in output/combined. With the six saved experiment data.csv files it also restores the KM15 decomposition, writes gk16_scores.csv and gk16_cancellation.png and reports Lee residuals. It also scans the Lee scale prior and runs the paired noiseless study, producing gk16_fits.csv, gk16_curves.csv and gk16_bias.png. For Step 55 filter injected to none (pure BH) or all. For Step 56 filter case to Full, then injected names the rows receiving D+I, with all 1176 rows retained. For example, case CLAS with injected all drops Hall A, whereas case Full with injected CLAS keeps Hall A as BH. See gk16_sources.png and the separate normalization sensitivity table gk16_normalization.csv. Read the radius from the column matching channel. shift_fm and relative_shift compare with the same-selection pure-BH fit. Multiply relative_shift by 100 for percent. See AUDIT.md for the overlap and scale conventions. No nominal points change. The older pilot and full EP commands below are separate studies.
 
 ## CFF-only validation on the original twelve Lee points
 
@@ -200,3 +282,75 @@ Inspect extreme values, angle mapping and BH closure before interpretation. The 
 ```sh
 python3 proton_emff.py --partons-table output/combined/bh_model_selection_all_points.csv
 ```
+
+## Revised PRC draft · Step 67
+
+Use the existing six data sets, CFF caches and frozen Step 66 results. Run each study independently here. The new outputs are in `output/combined/`. No farm job is involved.
+
+```sh
+python3 -B proton_emff.py --order-controls
+python3 -B proton_emff.py --expanded-grid
+python3 -B proton_emff.py --threshold-study
+python3 -B manuscript/template/figures/plot.py
+```
+
+The first two studies write `order_controls.csv` (paired Kelly controls) and `expanded_grid.csv` (324 inputs × seven fits). The third writes `threshold_tests.csv`, `cut_radii.npz` and `small_radius.csv` for the nested selection, independent fit weights and small-radius closure checks. The last command only regenerates PNGs in the local Overleaf checkout.
+
+The paper uses A for two small terms, B for one small term, C for cancellation between two large terms and A′ for the absolute-sum cut. Historical tables retain A, mixed and B respectively. See Step 67 in [AUDIT.md](AUDIT.md) before comparing subsets or using the uncertainty estimates.
+
+## Step 68 · Selecting the cut and validating the resulting intervals
+
+Run here with the existing measurement files and `output/combined/gk16_points.csv`. The first command generates the paired fits and takes several minutes. The second replays the selection, calibrates the intervals, checks held-out coverage and makes the PNG. Only the second command is needed when the paired fits are already available.
+
+```sh
+python3 -B proton_emff.py --stability-draws
+python3 -B proton_emff.py --stability
+```
+
+All products are under `output/combined/stability/`. See Step 68 in [AUDIT.md](AUDIT.md) for the rule, assumptions and numerical findings.
+
+| File | Contents |
+|---|---|
+| `fits.npz` | Compact fit parameters, truth vectors, masks' point counts, transfer grid and source labels. Valid only with the measurement tables, cuts, input grid, weights, primary models and seeds used to generate it. |
+| `windows.csv` | Measured change score, pilot limit, variance relative to 5%, and the observable and tighter cut giving the largest standardized change. |
+| `decisions.csv` | Counts at every winning cut and the number with no result. Includes the data, rule variations and 500 resamples of the pilot. |
+| `intervals.csv` | Data estimates and outer endpoints. The BH and KM columns give separate signed error quantiles in fm for radii and fractions for form factors. |
+| `recovery.csv` | Per-truth validation. Use `inside / valid` for coverage conditional on reporting, `valid / trials` for the reporting rate and `inside / trials` for their joint probability. `ignore_choice` uses the fixed-cut error tables at the winning cut. `bh_only` and `km_only` count coverage with the two individual calibrations. Use `same_inside / same_cut` for trials choosing the data threshold and `common_rmse` with weights `common` for fair comparisons of methods. |
+| `selection.png` | Measured scan and scores for the two radii and one common form-factor selection. |
+
+`selected` means the largest passing cut, `first` the endpoint of the first continuous run, and `fixed4` and `fixed5` are controls. Exclude `group=calibration` for validation. When pooling cells, sum counts before dividing and average squared RMSE with weights equal to the valid counts before taking the square root. Neither the cut rule nor the two-model envelope changes the frozen Step 66 reference.
+
+## Step 69 · Coherent DVCS and interference variations
+
+The reference is fixed at 5% for all extractions. The Step 67–68 scans describe sensitivity. Run this study locally from the project directory with the existing measurement, GK16 alignment and Step 65 direction tables.
+
+```sh
+python3 -B proton_emff.py --coherent
+```
+
+Results are grouped in `output/combined/coherent/`. See Step 69 of [AUDIT.md](AUDIT.md) for the derivation, validation checks and scope.
+
+- `models.csv` gives the amplitude coefficients and scores for each elastic input. A single coefficient is a real scale. For two or eight coefficients, the first half multiplies the real basis and the second half the imaginary basis. The count still selected is a diagnostic only.
+- `experiments.csv` gives each experiment's outside normalization pull and remaining width in units of its assigned error, plus the three quadratic costs.
+- `trials.csv` uses replica −1 for the central prediction and 0–199 for paired pseudo-experiments. The data are recorded once. The S and R columns give signed Hall B minus Hall A differences in percentage points. The subscript gives −t in GeV². `S_local` uses only 0.45 through 0.55 GeV².
+- `summary.csv` gives means, spreads, percentiles and directional counts. The unit mode centers experiment scales at one. Transfer mode conditions scales on the outside rows. The 200 noise IDs are shared across scenarios.
+- `comparison.png` shows the unit-mode means and central 68% replica ranges. The gray rows deliberately target the data. `phase` and `phase_2` correspond to Complex 1 and Complex 2. `rotation` and `modulus` apply only the corresponding part of Complex 1.
+
+The script reuses the CFF, normalization and local form-factor routines. No Overleaf files or frozen results are regenerated.
+
+## Step 70 · Correlated errors within azimuthal scans
+
+Run `python3 -B proton_emff.py --setting-errors` locally with the same inputs as Step 69. No Step 69 fit outputs are required. The single table `output/combined/setting_errors.csv` follows the Step 69 trial convention. Replica −1 is the measured or noiseless result. Replicas 0–199 are paired. The shared fraction refers to residual systematic variance after experiment scales have been removed. It is undefined for the single data row. See AUDIT.md for the model and its limitations.
+
+## Steps 71–76 · Final checks for the first draft
+
+The Step 66 tables in `output/combined/draft_v1/` remain the source of the nominal determinations. The additional results are in `output/combined/final_checks/`. See AUDIT.md for the signed differences, selection conventions and limitations. These commands reproduce the checks locally and overwrite their respective working tables, leaving the Step 66 snapshot alone.
+
+```sh
+python3 -B proton_emff.py --final-checks
+python3 -B proton_emff.py --scan-intervals
+```
+
+The first uses the six original data.csv files and gk16_points.csv. It writes points.csv, matches.csv, lines.csv, slopes.csv, ladder.csv and scans.csv plus support.png, slopes.png and charge.png. The second uses the Step 59 radius_calibration.csv and earlier case_intervals.csv with the same inputs. It recalibrates the fully shared endpoint using eight local workers and writes intervals.csv. The archived manifest records the version at the end of Step 76. Neither command updates that record.
+
+In points.csv the three columns fit, KM15 and GK16 are ratios to Kelly BH. Y includes the fitted scale correction. The charge columns use positron over electron. In ladder.csv unsuffixed model columns are electric radii and the _M columns are magnetic radii in fm. Only the IP3/P-pole electric and IP2/CF2 magnetic entries of Full give the nominal radii.
