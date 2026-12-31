@@ -1,5 +1,6 @@
 # Proton EMFF analysis · independent review record
 
+Current results are in Step 80. Earlier counts, scales and numerical examples document historical versions.
 ## Scope and review protocol
 
 The eventual questions are which proton electromagnetic combinations exclusive photon electroproduction constrains at finite |t|, and how reliably their slopes can be extrapolated to zero. Test dipole bias as a hypothesis. Keep the results of the older analysis separate from the new evidence.
@@ -2793,3 +2794,142 @@ Intervals.csv combines Step 59 at q = 0 with a full q = 1 recalibration. Preserv
 The endpoints describe different generating covariance models for the same estimator. They do not bound arbitrary correlations. Even with q = 1, worst held-shape cell coverage is 53.5% electric and 27.0% magnetic. The reported intervals have no guaranteed coverage over arbitrary shapes or residual amplitudes. Neither endpoint supports a significance for a discrepancy with spectroscopy.
 
 **Stop here.** The nominal fits are unchanged. The comparison files supplement draft_v1. The checksum inventory in final_checks/manifest.json identifies the archived tables, plots and inputs. Use these results for manuscript editing. The 0.50 result is an interpolation test. The 0.30 comparison has greater direct overlap. Distinguish the spacelike slope example from the calibrated uncertainties and keep the historical Fit 5 and Fit 8 comparisons separate.
+
+## Step 77 — Calibrated goodness of fit and citation review
+
+Use --gof with the same six experimental tables, 1176-row KM15 selection, 5% diagonal allowance, prescription A and IP2/CF2 estimator as the nominal fit. No changes to the frozen Step 76 results. One shared fitting function now also handles the matched comparison. Regenerating --final-checks in an isolated directory reproduced points, lines, slopes, scans, matches and ladder CSV files byte for byte.
+
+Generate one set of 200 paired additive errors and scale draws with replica_noise(seed=5801), in the original row order. Use the fitted BH curve before multiplicative shifts or the Kelly BH plus KM15 total, including signed interference. Keep the measured diagonal weights in every fit. Refit all four shape parameters and profile six experimental scales. Each experiment contributes its own sum of squared standardized residuals plus its squared pull. Check their sum against the full objective on every draw. Every trial must succeed. There are 1176 data and six scale constraints for ten parameters. No independent per-experiment degrees of freedom are assigned.
+
+| Contribution | Observed | Fitted BH mean | Kelly + KM15 mean |
+|---|---:|---:|---:|
+| Jo |422.59|426.35|448.95|
+| Defurne 2015 |48.74|32.25|36.21|
+| Defurne 2017 |90.11|50.02|60.05|
+| Hirlinger Saylor |307.96|94.91|109.81|
+| Georges |190.63|106.81|113.02|
+| Lee |127.44|228.50|235.98|
+| Total |1187.47|938.84|1004.02|
+
+The two totals have sample SD 39.92 and 42.26, with maxima 1050.00 and 1151.61. Zero of 200 reach the observed total in either ensemble. A low contribution such as Lee's is also unusual. No cause, independent significances or tail probability inferred. Keep the distinction between testing the absolute minimum and testing the improvement from separate hall fits. A changed selection, estimator, weighting or generated covariance requires matching calibration. Do not rescale errors, profile thresholds or hall contrasts by 0.801. Table I model comparisons use h=0.
+
+Independent check at the fitted BH curve B. Let A have columns f_j B on experiment j, zero elsewhere. Freeze A, form W = inverse(diag(s²)+AAᵀ), V = diag(d²)+AAᵀ, and differentiate B by complex steps of 10⁻²⁰ for the four columns of J. With P = W − WJ(JᵀWJ)⁻¹JᵀW, trace(PV) = 941.5191 and sqrt(2 trace(PVPV)) = 39.4871. The nonlinear mean differs by less than its Monte Carlo standard error 2.82. See the companion for derivation. The coherent KM15 signal changes the mean and requires its own trials.
+
+### Citation dispositions by original occurrence in citation_locations.csv
+
+The 116 occurrences refer to the incoming draft. This is an editorial response with targeted primary-source checks. Remaining source questions are explicit below. The review's original numbers cease to be stable after bibliography changes.
+
+* 1–24. Retain the definitions, elastic methods, slopes and extrapolation references. Treat Puckett as a method reference. Separate polarization measurements from the Mainz separation. Avoid an unconditional density interpretation.
+* 25–57. Use pre-muonic CODATA 2006, when optical transitions supplied inputs with theory. Distinguish Pohl and Antognini. Explain Mainz overlap. Separate compatibility, dispersion, chiral constraints and fit ambiguity. Include Fleurbaey. The history is selective.
+* 58–64, 74–75 and 82–83. Retain Moradi Fit 5 and 8 labels, separate inferred selection from fit energy. Credit both Hirlinger Saylor thresholds to Goharipour (Sec. on cut scan, 193 and 142). Document the partial reproduction, unmatched Defurne 4.455 GeV bin, disagreement in cost and Jo folded minimum 7.42 vs 37.40 degrees in companion. Do not infer a missing partner or a reason for the difference. The quoted 0.819 fm belongs to their exclusion fit.
+* 65–73. Specify helicity average, angle conversion, units and production table identifiers. KinX is excluded in production. E214M1 is labeled pass1 locally. The file header itself gives no processing version. The 1.35 mean correction is already applied and the 31% scale is included once. Three incompatible rows outside both masks are documented at Step 9. No change in counts.
+* 76–81. Separate software from theory. Check the installed Gepard 0.9.10 BM10tw2 class and the PARTONS production logs. All GK16 results use the archived implementation, not a generic GK description. KM15 includes earlier CLAS and Hall A information and identified a first-harmonic tension. Lee supplies a later comparison. Preserve the GK16 warnings and integration sensitivity qualification.
+* 84–91. Keep the common Kelly vertex and Rosenbluth identity. Ye uses rounded coefficients embedded in elastic_forms, t0 = −0.7 GeV². Original full-precision coefficient file still needs checking. Give the Georges thesis title, Table 5.6 and component versus total distinction. Separate the historical allowance from the present choice to hold it fixed.
+* 92–113. Keep the methodology and range references. The order, widths, expansion point and artificial crossings are choices in this work. Moradi forms fitted to all six datasets are a new calculation. The common phase at unit modulus is a constructed sensitivity test. No experimental preference for the isolated 8.36 degree phase, explanation of the charge radius or assigned error follows.
+* 114–116. Cite the public Alvarado arXiv:2509.11677 proceedings for the method and classifier. Unconfirmed EPJ metadata omitted. Forecast inputs come from separate CLAS12 analyses. Update the citation and confirm release of the numerical inputs before public distribution. Keep the positron references scoped to a proposed measurement.
+
+### Checks still requiring release information
+
+[Georges Table I](https://arxiv.org/pdf/2201.03714#page=4) counts independent bins including helicity. The three groups give 336, 456, 240 under simple pairing versus workbook 360, 480, 240. No repeated (xB,Q²,delta_t,phi) within any setting. The 138 selected rows split 80, 58, 0. The two differences of 24 are compatible in size with two full azimuthal scans. No specific redundant or excluded scan follows. Confirm the release mapping, column C and covariance with the source. Keep all rows.
+
+[Hirlinger Saylor Eq. (17) and Fig. 24](https://arxiv.org/pdf/1810.02110#page=25) address overlap with Jo across 1907 bins, a different test. Verified original local lines 2029 and 2045, xB 0.304, Q² 2.653, −t 0.342, angles 51.9 and 308.1 degrees, values 0.893265 and 1.05087 nb/GeV⁴. With prescription A and IP2/CF2 the 0.342 minimum changes from 1653.91 to 1221.54 omitting just those lines. This accounts for 92.7% of the drop to 1187.47 at 0.343. On the unrestricted sample 3668.74 becomes 3227.21 for 1607 ndf. Both are already outside the nominal fit. Confirm against an independently obtained database export before claiming a transcription issue. No evidence here establishes one.
+
+## Step 78 — Common versus separate form factors
+
+Keep the Step 77 mask, weights and six independent experimental normalization constraints. Split the 1176 rows into 911 Hall B and 265 Hall A rows after generating each target. For IP2/CF2 use the Step 62 two-start bounded solver throughout, retaining zero electric slopes. The common, Hall B and Hall A minima are 1187.4731, 829.3888 and 276.0441. T = 82.0402 for four additional shape parameters. Using the Step 77 profiled solver for the alternative data fits gives T = 82.9507 (IP2/IP2) and 81.3413 (IP3/P-pole). No alternative family replica calibration or interpretation as a chi-square probability.
+
+Run --hall-gain. Independent means independent residual point fluctuations, always including the common experiment scales. Seed 5801 gives identical experimental draws across the first four signals. For two KM15 controls keep the scales and draw new statistical fluctuations shared across controls with seed 9031, then draw one coherent residual systematic shift per exact group in first-appearance order, first for scans (experiment, energy, xB, Q², t), then settings (omit t). Remove scale variance first. Group counts 279 and 210. This varies generation only. The earlier Step 70 scan used another statistical stream. The two spreads of 2.12 and 2.30 pp describe different 200-trial samples.
+
+| Input | Mean T | 95th percentile | Maximum | T ≥ data |
+|---|---:|---:|---:|---:|
+| Fitted BH |2.87|7.82|9.55|0/200|
+| Kelly BH |3.00|8.11|10.23|0/200|
+| KM15 |5.96|13.30|18.19|0/200|
+| GK16 |44.00|61.93|87.02|2/200|
+| KM15 scan |8.56|19.95|35.72|0/200|
+| KM15 setting |9.19|20.53|35.18|0/200|
+
+All 3600 replica minima completed. The two GK16 exceedances (IDs 86, 129) belong to the 29 Hall A zero-slope solutions. Their signed ΔS values at 0.50 are −2.97 and −1.16 pp versus +8.22 observed. No trial in any set reaches the measured absolute ΔS. The direction is a descriptive cross-check chosen using the measurements. Neither the model comparison nor the hall split identifies an experimental cause or a violation of universality. The model may absorb other kinematic differences into the two fitted curves.
+
+Compared by ID with BH_review_checks.zip results/split_*.csv. All but KM15 setting ID 46 agree in T to 0.00001. For that draw the common fit has two interior minima, 942.591636 and 943.525985. Separate direct Levenberg–Marquardt fits from distinct starts verified both. Taking the lower gives T = 6.78561 versus 7.71996, moving the mean from 9.19791 to 9.19324. No change in exceedances. The Step 77 gof.csv reproduced byte for byte.
+
+### Georges input follow-up
+
+The DVCS external_scripts/import .xls entered at 2bfd9d65f and .xlsx at 01c3b97db. Both name Carlos Muñoz Camacho as creator, dated March 28, 2022. Decoding the older binary sheet and comparing with the XML gives identical addresses and values for all 1080 × 12 numeric cells. The EMFF .xlsx matches the DVCS .xlsx byte for byte (SHA-256 2d60ed7f7115d72bd373476ae4148156d450fde3b37c7284fcdc558417ad25e2). All eight input columns and derived t and beam energy agree with the cached rows and 138-row subset. No original download URL recovered. The two files may share one source.
+
+Column C says t in GeV². Row 2 has xB 0.363, Q² 3.17 and C = −0.0442. The forward limit is −0.166646, so interpreting C as t is unphysical there and at 888/1080 rows overall (106/138 selected). Interpreting C as t − t_min gives t = −0.210846 there and zero forward-limit violations. Obtain author confirmation of the convention, bin-center prescription and independent counts. [Georges et al.](https://arxiv.org/pdf/2201.03714) list Carlos as contact. No row changes pending clarification. The Hirlinger Saylor comparison to Jo now explicitly distinguishes common reaction contributions in the two measurements from their impact on a BH fit.
+
+## Step 79 — Experimental covariance in the minimization
+
+Use --covariance. Keep the 1176 rows, six experiment scales, measured-value errors, 5% KM15 cut and diagonal h = 5% allowance fixed. Refit the data for q = 0, 0.25, 0.50, 0.75 and 1 in 279 scans and for q = 1 in 210 settings. Scan means exact experiment, energy, xB, Q² and t. Setting drops t. Different blocks have independent residual systematics even when their kinematics are close. The experiment scale is always common. Step 76 changed the generated covariance at fixed fitting weights. Here both the fitted weights and the fluctuations used to calibrate T change.
+
+Remove (f y)² from each reported systematic variance once, leaving b². In each block use C = diag[stat² + (1−q)b² + (h y)²] + q b bᵀ, with b the positive vector of absolute errors. This preserves the marginal variance. A same-sign systematic mode is a sensitivity model. It need not represent a multiplicative scale, migration or any particular experimental uncertainty. Whiten data and theory within each block before profiling the six original normalization pulls. The companion derives the rank-one operation in block_whitener. An independent dense Cholesky decomposition with explicit scale parameters and separate analytic form-factor formulas reproduced all 24 experimental minima within 9×10⁻⁹ in cost and all radii within 5×10⁻⁷ fm. Checked the diagonals against the nominal error model.
+
+| Group / share | rE (fm) | rM (fm) | R(0.50) | T | ΔS(0.50) pp | KM15 mean T | KM15 max T |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| None |0.91483|0.85649|1.11822|82.04|8.22|5.96|18.19|
+| Scan 25% |0.93431|0.85262|1.12914|71.80|7.95|5.69|16.92|
+| Scan 50% |0.94846|0.84901|1.14030|66.03|8.05|5.55|16.71|
+| Scan 75% |0.96215|0.84498|1.15087|62.35|8.30|5.46|17.42|
+| Scan 100% |0.97412|0.84114|1.16017|60.25|8.67|5.51|19.45|
+| Setting 100% |1.01358|0.82440|1.15484|71.60|9.90|6.62|21.86|
+
+Use IP3/P-pole only for the electric radius. IP2/CF2 provides the magnetic radius, finite-transfer curves and all minima in T. Fixed Kelly axes from Step 65 define ΔS. The common GE, GM and ratio move by −1.09%, +0.33% and −1.42% at 0.30 GeV² for full scan sharing, versus +11.97%, −9.63% and +23.91% at 0.909 GeV². A near crossing of fitted curves at intermediate transfer does not establish a model-independent precision point.
+
+Each of six settings has 200 Kelly plus KM15 trials. Apply the matching experimental covariance during generation and refitting, with the extra h term confined to fitting. Use Step 78's identical independent and fully shared targets, including the setting control. For intermediate shares use scan_noise on Step 77 noise with shared draws seeded at 7001. Only the three intermediate cases pair both residual streams with each other. All cases share the experiment scales. The two types of full sharing retain Step 78 seed 9031. Compare T within each scenario. No simulated T reaches the corresponding experimental value in any scenario. Do not pool the counts, assign tail probabilities or select q by comparing absolute minima across different weights. No GK16 covariance recalibration or new interval calibration is implied. The shifts are neither standard errors nor bounds. The upper scenarios extend beyond the input radius grid of Step 59. No change to the nominal extraction.
+
+## Step 80 — Georges correction and manuscript freeze
+
+**Scope.** This entry supersedes the five-bin results in Steps 9–79. Retain those steps as a record of how the estimators were chosen. See the top of README.md for the run sequence. The corrected directory is output/confirmed/combined. No new CFF evaluation is needed because the change removes rows without moving their kinematics.
+
+**Experimental clarification.** C. Muñoz Camacho confirmed by email that the workbook E12-06-114.xlsx reports signed t−tmin, five transfer bins for each of nine settings and point-to-point systematic errors. The fifth bin estimates migration into the fourth and lacks its own complete correction. The bin-count errors in Table I at xB = 0.36 and 0.48 are independent of this restriction. No further 48-row cut is justified. The unpolarized normalization uncertainty is 3% in addition to the point errors. The polarized prescriptions are irrelevant to XUU.
+
+**Checks.** Read the original columns and compare the calculated t and beam energy against the cache. The forward-limit reconstruction was already correct. Check that the five 24-angle blocks are strictly ordered in absolute displacement within each setting. Retain the first 96 rows per setting with the original row IDs for the model join. The counts are 1080 → 864 before selection, 138 → 114 selected. The 24 removed measurements all belong to Case C in the paper. The six experiments now give 6258 eligible points, 1152 KM15, 781 GK16 and 493 both. Counts for A, B and C are 302, 193 and 657, of which 263, 141 and 89 pass GK16. Of 568 lost C points, 515 reverse the interference sign and 567 change more in interference than in the DVCS term.
+
+**Uncertainty convention.** One Gaussian 3% normalization for all nine settings is the analysis interpretation of the quoted overall scale. Store b = (|sys+|+|sys−|)/2, inclusive systematic variance b²+(0.03y)², and total variance stat²+b²+(0.03y)². Profiling the scale restores stat²+b² before the fit allowance. The release preparation checks this for every retained Georges measurement. The 5% fit allowance never fluctuates in the pseudo-data. The IP2/CF2 Georges multiplier is 1.00191. The IP3/P-pole multiplier is 1.00358.
+
+**Revalidation.** All seven candidates converged on the same 324×200 targets. For each column take the square root of the equally weighted mean of the corresponding squared errors in expanded_grid.csv. CF2/P-pole and IP3/P-pole have electric radius errors 0.030450 and 0.030935 fm. On the 144-input subset these are 0.03189 and 0.03258 fm. IP2/CF2 minimizes errors in the magnetic radius, GE and the ratio. IP2/IP2 gives a smaller GM error (1.897% versus 1.945%). Keep one simultaneous pair for finite transfer. The earlier claim of a unique winner in all four columns is superseded.
+
+To reproduce the alternate slope, apply grid_solver to selected(cut_sample()) in the confirmed tree for each pair and pass the first two fitted parameters to slope_radii. The CF2/P-pole electric result is 0.88393 fm, versus 0.91591 for the previously selected IP3/P-pole. Keep the latter fixed to isolate the correction. The change between estimators is a sensitivity, with no probability assignment. The magnetic result is 0.85694 fm. The reference intervals use the separate 144-input calibration. Recalibration and a new paired comparison are required before adopting different estimators or a different covariance. No retuning in the covariance diagnostic. The seven candidates were screened previously and the historical weighting competition is outside this freeze.
+
+**Checks on the objective.** The six profiled penalties plus squared residuals agree with a direct inverse of the diagonal covariance plus the six rank-one scale terms (1157.092422). At the fitted BH target the linearized expectation and spread are 919.40 and 38.94 using the trace formula in the companion. Setting the fit allowance to zero returns 1148 in the trace check. The corresponding nonlinear BH ensemble gives 917.88 ± 38.47 with the nominal allowance. The Kelly plus KM15 mean is 981.70. The data exceed all 200 trials of both ensembles. These comparisons are conditional on the assumed error structure.
+
+**Hall comparison.** T = 1157.09242 − 829.38878 − 249.07258 = 78.63106. One GK16 trial of 200 reaches the observed T. Its ΔS is −2.39 at 0.50 GeV² versus +8.53 in data. No such trial for any other ensemble. The largest Hall A transfer is 0.697874 GeV², so the last plotted ratio difference is now at 0.65. The combined grid still reaches 0.909. At 0.30 there are 28 matched Hall A points of 73 at the stated tolerances. At 0.50 none of the remaining 18 has a match. The fitted comparison inside the local band still uses different kinematics. Direct comparisons and fit differences must be distinguished.
+
+**Covariance controls.** The 273 scans group identical experiment, energy, xB, Q² and t. The 205 settings drop t. These are exact groups of reported values and can split nominal spectrometer settings. No nearest-neighbor rule is used. A fraction q of residual systematic variance is shared by a group. The six scales remain separate. Statistical noise stays independent. The Step 76 endpoint changes generated errors alone. Step 79 also changes the estimator, profiling scales after transforming data and predictions. For q from zero to one within scans T falls from 78.63 to 56.73. All observed improvements exceed the corresponding 200 KM15 trials. Keep the across-transfer endpoint as an internal stress test only. The endpoints do not bound arbitrary experimental covariances.
+
+**Interference.** For the rescaled Kelly test at 0.84087 fm the local outside-selection solution has modulus 0.88431 and phase +9.401 degrees. The unit-modulus rotation shifts the mean extracted electric radius from 0.86404 to 0.91116 fm. This isolates a sensitivity. The data have not independently established that phase at unit modulus.
+
+**Conditional coverage.** Under independent point fluctuations the calibrated asymmetric errors are −0.0214/+0.0369 fm (electric) and −0.0196/+0.0233 fm (magnetic). With shared scan systematics in generation only these become −0.0346/+0.0419 and −0.0212/+0.0260. Withheld shape coverages are 65.4%, 61.5% and 66.3%, 63.6%, respectively. The pure BH conditional errors do not cover selection changes, estimator choice or coherent contamination by construction.
+
+**Numerical check of the two electric fits.** The former and current RMSE rankings prompted a limited comparison of the same two estimators on the same 324×200 targets. To reproduce the signed errors in output/confirmed/combined/electric_errors.npz use the following from the analysis directory. The ordering is radius pair, shape pair, estimator, noise ID. This is a serial equivalent of the calculation using the existing solver.
+
+~~~python
+import numpy as np
+import proton_emff as m
+from itertools import product
+m.OUTPUT /= "confirmed"
+s = m.selected(m.cut_sample())
+noise, scales, _ = m.replica_noise(s, 200, m.WIDE_SEED)
+solvers = [m.grid_solver(s, name) for name in ("IP3/P-pole", "CF2/P-pole")]
+errors = np.empty((36, 9, 2, 200))
+for i, pair in enumerate(product(m.STRESS_RADII, repeat=2)):
+    for j, (_, bh) in enumerate(m.envelope_targets(s, pairs=[pair])):
+        for k, fit in enumerate(solvers):
+            errors[i,j,k] = [m.slope_radii(*fit(y)[:2])[0] - pair[0] for y in bh*scales + noise]
+np.savez_compressed(m.OUTPUT/"combined/electric_errors.npz", errors=errors)
+x, y = errors.transpose(2,0,1,3)
+w = np.clip(np.mean(y*(y-x))/np.mean((x-y)**2), 0., 1.)
+~~~
+
+Use x for IP3 and y for CF2. The weight minimizes the average squared error of wx + (1−w)y, including both bias and shared noise. For a held-out comparison, withhold one whole shape pair and one fold of noise IDs (replica modulo 5). Estimate w using the remaining eight shapes and the four remaining folds over all radius pairs. Score on the intersection of the excluded shape and excluded fold. Repeat for all 45 combinations. Only the weights are validated this way. The candidate pair itself was identified after inspecting the scores.
+
+For the numerical precision of the RMSE difference, average squared errors over the 324 inputs for each noise ID (paired_electric.csv). Resample 200 IDs with replacement using the same indices for both columns, NumPy default_rng(8001).integers(0,200,(10000,200)). Compute the difference of the two root mean squares for each resample. IP3 minus CF2 is +0.000485 fm, bootstrap SD 0.000778 fm, central 95% range −0.00102 to +0.00200 fm, negative in 27.63% of resamples. This measures simulation noise at fixed truths. It is not a probability for a physical generating function or an interval for the proton radius.
+
+**Connection to the legacy mixture.** The earlier paper resampled truth scenarios, used the frequency with which each family won as its mixture weight, and reported quantiles of the mixture. Repeat the ranking step only, using the updated seven candidates and their E column of mean squared errors. Pivot by the sorted four truth keys, with models in columns. For each of 10000 resamples draw one common vector of row multiplicities across all candidates with NumPy default_rng(8002).multinomial(n,[1/n]*n,10000). Minimize each weighted sum. For n=324 individual truth cells CF2/P-pole wins 9124 and IP3/P-pole 876 times. Repeat with the same seed and n=9 after grouping by shape pair and averaging over the 36 radius pairs within each. CF2 wins 6096 and IP3 wins 3904 times. No other winner. The resampling unit matters because the same shapes recur. Neither count is a physical model probability. The paired-noise calculation above addresses a different question.
+
+Within-truth fluctuations have pooled correlation 0.711 after removing each truth mean. Equal weights give 0.89992 fm in data and RMSE 0.02907 fm. The constrained minimum-MSE IP3 weight is 0.46152, yielding 0.89869 fm and in-sample RMSE 0.02906 fm. When the shape and noise fold are withheld, the learned weights range from 0.289 to 0.619 and the held-out RMSE is 0.02961 fm. These weighted averages of estimates differ from the historical median of a mixture. No uncertainty was transferred from a single fit to an average.
+
+**Threshold and forecasting checks.** Tightening 5% to 3% gives 0.88004 and 0.88884 fm. Eight of 200 pure BH draws match the absolute electric shift and none match the magnetic shift. The 4.5–7% electric span is 0.00793 fm, with an equally flat interval somewhere in 156/200, 33/200 and 25/192 complete BH, KM15 and GK16 curves. The internal low-transfer pilot retains its 207 extra positions. Pure BH electric RMSE falls from 0.02811 to 0.02057 or 0.02425 fm under the two prospective assumptions. No BSA was used as a cross section.
+
+**Freeze.** Leave this as a conditional analysis pending feedback. The corrected plots, tables and companion replace prior draft values. No change to the nominal 5% thresholds, archival tables or historical manuscript. The present comparison supplies no unique physical weighting, global error estimate or identification of an experiment responsible for the disagreement.

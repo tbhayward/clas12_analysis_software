@@ -1,4 +1,4 @@
-"""Steps 1–76. Proton EMFF benchmark with JLab 6 and 12 GeV era XUU.
+"""Steps 1–80. Proton EMFF benchmark with JLab 6 and 12 GeV era XUU.
 Run python3 proton_emff.py. See AUDIT.md for selections and uncertainty conventions.
 """
 
@@ -1324,8 +1324,10 @@ def shape_fit(data, model, truth, check_errors, nested=None, replica=False):
                 rE_fm=re, rM_fm=rm, **bias, **values, **pulls, **errors)
 
 
-def revised_scales(sample, *, georges=0.):
-    """Step 20 scales. Opt in to the Georges assumption so historical studies reproduce."""
+def revised_scales(sample, *, georges=None):
+    """The corrected Georges table carries a separate point systematic and scale."""
+    if georges is None:
+        georges = GEORGES_PRIORS[GEORGES_A] if "point_sys" in sample else 0.
     fractions = sample.dataset.map({**NORM, "jo2015": .05, "saylor2018": .05, "georges2022": georges})
     shared = fractions*sample.cross_section
     return sample.assign(norm_fraction=fractions, norm_error=shared, scale_ok=shared.abs() <= sample.sys_error)
@@ -2122,15 +2124,22 @@ def plot_profiles(bands, loops):
     save(fig, "form_contours.png", "combined")
 
 
-def form_residuals(sample, tolerance):
-    """Profile shared normalizations at every trial of the four IP2/CF2 parameters."""
+def form_residuals(sample, tolerance, *, model=FF_MODEL, share=0., across_t=False):
+    """Profile experiment scales after applying the same weights to data and BH."""
     u, we, wm = sample[["t_abs", "bh_wE", "bh_wM"]].to_numpy().T
-    errors = error_model(sample, tolerance)
-    evaluate = SHAPE_MODELS[FF_MODEL][0]
+    sigma, groups = error_model(sample, tolerance)
+    evaluate = SHAPE_MODELS[model][0]
+    if share:
+        # Each block belongs to one experiment, so its scale commutes with whitening.
+        white = block_whitener(sample, sigma, share, across_t)
+        sigma = np.ones(len(sample))
 
     def residual(p, y):
         e, m = evaluate(-u, *p)
-        return scale_residuals(y, we*e**2 + wm*m**2, *errors)
+        bh = we*e**2 + wm*m**2
+        if share:
+            y, bh = white(y), white(bh)
+        return scale_residuals(y, bh, sigma, groups)
     return residual
 
 
@@ -3240,9 +3249,50 @@ def contamination_study(full, generators=None, *, paired=False):
 
 SCALE_MODES = ("fixed", "nominal", "common", "electric", "free Georges", "free experiments")
 PROFILE_MODES = ("common", "electric", "free Georges")
-# Thesis-informed sensitivity widths, not a published covariance model.
-GEORGES_A = "Georges 1.6%"
-GEORGES_PRIORS = {GEORGES_A: .016, "Georges 3%": .03}
+GEORGES_A = "Georges 3%"
+GEORGES_PRIORS = {"Georges 1.6%": .016, GEORGES_A: .03}
+
+
+def prepare_release():
+    """Build the four-bin release without altering source tables or recomputing CFFs."""
+    from shutil import copyfile
+    raw = OUTPUT.parent
+    for name in NORM:
+        folder = OUTPUT/name
+        folder.mkdir(parents=True, exist_ok=True)
+        if name != "georges2022":
+            copyfile(raw/name/"data.csv", folder/"data.csv")
+
+    data = pd.read_csv(raw/"georges2022/data.csv", float_precision="round_trip")
+    source = load_georges()
+    cols = ["xB", "Q2", "delta_t", "phi_trento_deg", "cross_section", "stat_error",
+            "sys_upper", "sys_lower", "t", "ebeam"]
+    np.testing.assert_allclose(data[cols], source[cols], rtol=1e-12)
+    # Nine settings with five ordered 24-angle bins. The fifth controls migration.
+    bins = source.delta_t.abs().to_numpy().reshape(9, 5, 24)
+    if not (bins[:, :-1].max(axis=2) < bins[:, 1:].min(axis=2)).all():
+        raise ValueError("Check the ordering of Georges transfer bins")
+    data = data.loc[data.source_row % 120 < 96].copy()
+    # Store inclusive errors for error_model, which subtracts the scale once.
+    # Retain the symmetrized workbook error separately for direct closure tests.
+    data["point_sys"] = data.sys_error
+    data["norm_fraction"] = GEORGES_PRIORS[GEORGES_A]
+    data["norm_error"] = data.norm_fraction*data.cross_section
+    data["sys_error"] = np.hypot(data.point_sys, data.norm_error)
+    data["total_error"] = np.hypot(data.stat_error, data.sys_error)
+    data.to_csv(OUTPUT/"georges2022/data.csv", index=False)
+
+    folder = OUTPUT/"combined"
+    folder.mkdir(exist_ok=True)
+    copyfile(raw/"combined/case_intervals.csv", folder/"case_intervals.csv")
+    cache = pd.read_csv(raw/"combined/gk16_points.csv", float_precision="round_trip")
+    keep = cache.dataset.ne("halla_georges2022") | cache.original_row.isin(data.source_row)
+    cache = cache[keep].reset_index(drop=True)
+    aligned_gk16(cache)
+    cache.to_csv(folder/"gk16_points.csv", index=False)
+    g = cut_sample().query("dataset == 'georges2022'")
+    np.testing.assert_allclose(error_model(g, 0.)[0], np.hypot(g.stat_error, g.point_sys))
+    print("Georges rows, selected, total selected:", len(g), len(selected(g)), len(normalization_sample()))
 
 
 def scale_problem(data, channel, mode, *, replicas=False, keep_pulls=False):
@@ -3409,8 +3459,8 @@ def scale_contours(solve, y, row, p, cov, angles=80):
 def normalization_sample(pool=None):
     """Use exactly the same experimental support for the scan and the replicas."""
     data = selected(saved_measurements() if pool is None else pool)
-    if len(data) != 1176 or data.dataset.eq("georges2022").sum() != 138:
-        raise ValueError("Check the Step 57 sample")
+    if len(data) != 1152 or data.dataset.eq("georges2022").sum() != 114:
+        raise ValueError("Check the four-bin sample")
     return data
 
 
@@ -3928,13 +3978,13 @@ def plot_ratio_influence(table):
 
 
 # Common grid inside both halls' transfer ranges. Gaps are in percentage points of Kelly.
-HALL_GRID = PROFILE_GRID[1:5]  # .20, .30, .50, .70 GeV²
+HALL_GRID = np.array([.20, .30, .50, .65])  # Corrected Hall A reach ends at 0.698.
 GAP_KEYS = [f"gap_{u:.2f}" for u in HALL_GRID]
 
 
-def hall_solver(sample):
+def hall_solver(sample, **covariance):
     """Reuse the errors and domain for every IP2/CF2 fit on these rows."""
-    residual = form_residuals(sample, .05)
+    residual = form_residuals(sample, .05, **covariance)
     end = sample.t_abs.max()
     # Keep zero-slope solutions. No radius or slope error is inferred.
     bounds = ([0., 0., -np.inf, -1/end], np.inf)
@@ -4060,7 +4110,7 @@ def setting_rows(data):
     saylor = data.dataset.eq("saylor2018") & data.bh_case_5pct.eq("B")
     hall = ~data.dataset.isin(CLAS_DATA)
     rows = data[saylor | hall].copy()
-    if saylor.sum() != 104 or hall.sum() != 265 or not rows.bh_case_5pct.eq("B").all():
+    if saylor.sum() != 104 or hall.sum() != 241 or not rows.bh_case_5pct.eq("B").all():
         raise ValueError("Recheck Step 63 support")
 
     # Saylor bin centers drift with azimuth. Find each sweep in the uncut
@@ -4403,7 +4453,7 @@ def draft_profiles(sample, p, cov, axes):
         v = np.array([row.electric, row.magnetic])
         limits = axis_interval(profile, row.t_abs, v, ref.kelly.to_numpy(),
                                ref.estimate.to_numpy(), row.expected_width)
-        if len(sample) == 1176:
+        if len(sample) == 1152:
             np.testing.assert_allclose(list(limits.values()), [row.estimate, row.lower, row.upper], atol=1e-4)
         rows.append(dict(t_abs=row.t_abs, direction=row.direction, electric=v[0], magnetic=v[1], **limits))
     return bands, loops, pd.DataFrame(rows)
@@ -4440,7 +4490,7 @@ def draft_tables():
         omit = label == "Without Lee"
         keep = ~data.dataset.eq("lee2026").to_numpy() if omit else np.ones(len(data), bool)
         sample = data[keep]
-        if len(sample) != (923 if omit else 1176):
+        if len(sample) != (899 if omit else 1152):
             raise ValueError("Review the frozen KM15 selection")
         if omit:
             reduced_panel = calibration_draws(data, omit_lee=True)
@@ -4551,7 +4601,7 @@ def freeze_draft():
         for name, table in tables.items():
             table.to_csv(stage/f"{name}.csv", index=False)
         plot_draft(stage, tables["form_profiles"], tables["form_contours"])
-        manifest = dict(step=66, prescription="A", script_sha256=script_hash,
+        manifest = dict(step=80, prescription="Georges four bins plus 3%", script_sha256=script_hash,
                         python=platform.python_version(), packages={k: version(k) for k in
                         ("numpy", "pandas", "scipy", "matplotlib", "gepard", "iminuit")},
                         inputs=hashes, outputs={f.name: digest(f) for f in sorted(stage.iterdir())})
@@ -4874,7 +4924,7 @@ def plot_scale_recovery(scores, modes, panel):
     # The horizontal coordinate always comes from the free-common fit. Pair by ID
     # to see where the same pseudoexperiment lands with its calibration restored.
     fig, axes = panels(1, 2, "What changes when the common scale floats?",
-                       "Each vertical line connects two fits to the same Kelly replica. Georges has a 1.6% scale uncertainty.")
+                       "Each vertical line connects two fits to the same Kelly replica. Georges has a 3% scale uncertainty.")
     fig.set_size_inches(12, 6)
     fig.subplots_adjust(top=.72, bottom=.14, wspace=.20)
     for ax, ch, truth in zip(axes, "EM", KELLY_RADII):
@@ -6897,15 +6947,23 @@ def plot_coherent(table, folder):
         save(fig, "comparison.png", folder)
 
 
-def scan_ids(data):
-    return data.groupby(["dataset", "ebeam", *SETTING], sort=False).ngroup().to_numpy()
+def scan_ids(data, *, across_t=False):
+    keys = ["dataset", "ebeam", "xB", "Q2"]
+    if not across_t:
+        keys.append("t_abs")
+    return data.groupby(keys, sort=False).ngroup().to_numpy()
+
+
+def residual_systematic(data):
+    """Remove the experiment scale already fluctuated by replica_noise."""
+    return np.sqrt(data.sys_error.to_numpy()**2 - (data.norm_fraction*data.cross_section).to_numpy()**2)
 
 
 def scan_noise(data, noise, fraction, seed=7001):
     """Share a fraction of residual systematic variance within each phi scan."""
     sigma, _ = error_model(data, 0.)
     stat = data.stat_error.to_numpy()
-    systematic = np.sqrt(data.sys_error.to_numpy()**2 - (data.norm_fraction*data.cross_section).to_numpy()**2)
+    systematic = residual_systematic(data)
     np.testing.assert_allclose(stat**2 + systematic**2, sigma**2)
     scan = scan_ids(data)
 
@@ -6934,6 +6992,214 @@ def setting_errors():
 FINAL = OUTPUT/"combined"/"final_checks"
 
 
+def joint_profile(data, model=FF_MODEL):
+    """Refit the Sachs pair at fixed measured weights and return the fitted BH and pulls."""
+    solve = grid_solver(data, model)
+    errors = error_model(data, .05)
+    t, we, wm = data[["t", "bh_wE", "bh_wM"]].to_numpy().T
+
+    def fit(y):
+        ge, gm = SHAPE_MODELS[model][0](t, *solve(y))
+        bh = we*ge**2 + wm*gm**2
+        if not np.isfinite(bh).all():
+            raise FitFailure(f"{model} profile")
+        return bh, profile_scales(y, bh, *errors)
+    return fit, errors[1]
+
+
+def goodness_of_fit():
+    """Calibrate the weighted minimum on the fixed selection, including scale penalties."""
+    data = selected(cut_sample())
+    fit, groups = joint_profile(data)
+
+    def contributions(y):
+        bh, (residual, pulls, penalty) = fit(y)
+        costs = {name: residual[idx] @ residual[idx] + weight*pulls[name]**2
+                 for name, idx, _, weight in groups}
+        costs["total"] = residual @ residual + penalty
+        np.testing.assert_allclose(sum(costs[k] for k in costs if k != "total"), costs["total"])
+        return bh, costs
+
+    # Generate around the common BH curve before experimental scale shifts.
+    # The two hypotheses share every random draw. Neither fluctuates the 5% allowance.
+    bh, observed = contributions(data.cross_section.to_numpy())
+    noise, scales, _ = replica_noise(data, 200, seed=5801)
+    summary = pd.DataFrame({"observed": observed})
+    trials = []
+    for name, signal in [("fitted_BH", bh), ("Kelly_KM15", data.km15_ep.to_numpy())]:
+        costs = pd.DataFrame([contributions(y)[1] for y in scales*signal + noise])
+        trials.append(costs.assign(model=name, replica=costs.index))
+        summary[name+"_mean"] = costs.mean()
+        summary[name+"_sd"] = costs.std()
+        summary[name+"_max"] = costs.max()
+        summary[name+"_ge_data"] = costs.ge(summary.observed, axis=1).sum()
+    FINAL.mkdir(exist_ok=True)
+    pd.concat(trials).to_csv(FINAL/"gof_replicas.csv", index=False)
+    summary.to_csv(FINAL/"gof.csv", index_label="dataset")
+    print(summary.round(2).to_string())
+
+
+def hall_trials(data, bh=None):
+    """Pair the four signals, then vary only the residual errors for KM15."""
+    noise, scales, _ = replica_noise(data, 200, seed=5801)
+    mean = scales*data.KM15.to_numpy()
+    if bh is None:
+        # Step 79 adds intermediate variance fractions to the three KM15 controls.
+        yield ("scan", 0.), mean + noise
+        for q in (.25, .5, .75):
+            yield ("scan", q), mean + scan_noise(data, noise, q)
+    else:
+        signals = {"fitted_BH": bh, "Kelly_BH": data.bh_kelly, "KM15": data.KM15, "GK16": data.GK16}
+        for name, signal in signals.items():
+            yield name, scales*np.asarray(signal) + noise
+
+    # Reproduce the independent review's draw order. Both shared cases use
+    # the same counting fluctuations, with a fresh nuisance per exact group.
+    rng = np.random.default_rng(9031)
+    base = mean + rng.normal(size=noise.shape)*data.stat_error.to_numpy()
+    for kind in ("scan", "setting"):
+        ids = scan_ids(data, across_t=kind == "setting")
+        shared = rng.normal(size=(len(noise), ids.max()+1))
+        label = (kind, 1.) if bh is None else "KM15_"+kind
+        yield label, base + residual_systematic(data)*shared[:, ids]
+
+
+def hall_comparison(data, **covariance):
+    """Fit the identical target jointly and separately, profiling scales each time."""
+    b = data.dataset.isin(CLAS_DATA).to_numpy()
+    masks = [np.ones(len(data), bool), b, ~b]
+    axes = hall_axes()
+    solvers = [(mask, hall_solver(data[mask], **covariance)) for mask in masks]
+
+    def compare(target):
+        # Use the bounded two-start solver so flat electric slopes are retained.
+        fits = [solve(target[mask], "hall gain")[0] for mask, solve in solvers]
+        full, left, right = [2*f.cost for f in fits]
+        gain = full-left-right
+        if not np.isfinite(gain) or gain < -1e-6:
+            raise FitFailure("Check nested hall minima")
+        delta = [hall_observables(f.x, axes)[0, -1] for f in fits[1:]]
+        return dict(common=full, hall_B=left, hall_A=right, T=gain,
+                    delta_S=delta[0]-delta[1], flat_A=fits[2].x[0] < 1e-8), fits
+
+    return compare, masks
+
+
+def hall_gain():
+    """Calibrate the gain from separate hall fits at the original weights."""
+    data = selected(cut_sample())
+    y = data.cross_section.to_numpy()
+    compare, masks = hall_comparison(data)
+    observed, _ = compare(y)
+    measurements = [dict(model=FF_MODEL, **observed)]
+    for model in ("IP2/IP2", "IP3/P-pole"):
+        costs = []
+        for mask in masks:
+            _, (r, _, penalty) = joint_profile(data[mask], model)[0](y[mask])
+            costs.append(r @ r + penalty)
+        measurements.append(dict(model=model, common=costs[0], hall_B=costs[1],
+                                 hall_A=costs[2], T=costs[0]-sum(costs[1:])))
+
+    rows = []
+    trials = [pd.DataFrame(measurements).assign(source="data", replica=-1)]
+    bh, _ = joint_profile(data)[0](y)
+    for source, targets in hall_trials(data, bh):
+        table = pd.DataFrame([compare(target)[0] for target in targets])
+        trials.append(table.assign(source=source, replica=table.index, model=FF_MODEL))
+        gain = table["T"]
+        rows.append(dict(source=source, n=len(table), observed=observed["T"], mean=gain.mean(),
+                         q95=gain.quantile(.95), maximum=gain.max(), ge=(gain >= observed["T"]).sum(),
+                         flat_count=table.flat_A.sum(), sd_S=table.delta_S.std(),
+                         abs_S_ge=(table.delta_S.abs() >= abs(observed["delta_S"])).sum()))
+    FINAL.mkdir(exist_ok=True)
+    pd.concat(trials).to_csv(FINAL/"hall_gain_replicas.csv", index=False)
+    summary = pd.DataFrame(rows)
+    summary.to_csv(FINAL/"hall_gain.csv", index=False)
+    print(pd.DataFrame(measurements).round(4).to_string(index=False))
+    print(summary.round(4).to_string(index=False))
+
+
+def block_whitener(data, sigma, share, across_t):
+    """Factor D + vvᵀ per group without constructing a dense covariance matrix."""
+    ids = scan_ids(data, across_t=across_t)
+    v = np.sqrt(share)*residual_systematic(data)
+    diagonal = np.sqrt(sigma**2 - v**2)
+    # After diagonal scaling the covariance is I + zzᵀ. Its only changed
+    # standard deviation is along z, where it is sqrt(1 + zᵀz).
+    z = v/diagonal
+    scale = np.sqrt(1 + np.bincount(ids, z*z))
+
+    def white(values):
+        x = values/diagonal
+        projection = np.bincount(ids, z*x)/(scale*(scale+1))
+        return x - z*projection[ids]
+    return white
+
+
+def covariance_study():
+    """Change the fitted covariance at fixed selection, then calibrate T with KM15."""
+    data = selected(cut_sample())
+    y = data.cross_section.to_numpy()
+    rows, curves, trials = [], [], []
+    for (grouping, share), draws in hall_trials(data):
+        options = dict(share=share, across_t=grouping == "setting")
+        compare, masks = hall_comparison(data, **options)
+        obs, fits = compare(y)
+
+        # Keep the electric radius estimator separate from the finite-t fit.
+        residual = form_residuals(data, .05, model=PRIMARY["E"], **options)
+        seeds = [list(SHAPE_MODELS[PRIMARY["E"]][2].values()), [5., 3., -1., .5, 4.]]
+        bounds = ([0, 0, -np.inf, 0, -np.inf], np.inf)
+        attempts = [least_squares(residual, start, args=(y,), bounds=bounds, ftol=1e-12)
+                    for start in seeds]
+        electric = min(attempts, key=lambda fit: fit.cost)
+        a, _, c, _, e = electric.x
+        if not electric.success or not positive_polynomial(data.t_abs.max(), a, c, e):
+            raise FitFailure("Covariance electric fit")
+        re, rm = slope_radii(a, fits[0].x[1])
+        key = dict(grouping=grouping, share=share)
+        row = dict(**key, rE=re, rM=rm, **obs, electric_cost=2*electric.cost)
+        for name, mask, fit in zip(("common", "B", "A"), masks, fits):
+            limits = data.t_abs[mask]
+            u = FF_GRID[(FF_GRID >= limits.min()-1e-10) & (FF_GRID <= limits.max()+1e-10)]
+            ge, gm = SHAPE_MODELS[FF_MODEL][0](-u, *fit.x)
+            curves.append(pd.DataFrame(dict(**key, sample=name, t_abs=u, GE=ge, GM=gm,
+                                            ratio=MU_P*ge/gm)))
+
+        table = pd.DataFrame([compare(target)[0] for target in draws])
+        trials.append(table.assign(**key, replica=table.index))
+        gain = table["T"]
+        row.update(mean_T=gain.mean(), q95_T=gain.quantile(.95), max_T=gain.max(),
+                   ge_T=(gain >= obs["T"]).sum())
+        print(f"{grouping} {share:.0%}: rE={re:.5f}, rM={rm:.5f}, T={obs['T']:.2f}", flush=True)
+        rows.append(row)
+
+    FINAL.mkdir(exist_ok=True)
+    pd.DataFrame(rows).to_csv(FINAL/"covariance.csv", index=False)
+    forms = pd.concat(curves, ignore_index=True)
+    forms.to_csv(FINAL/"covariance_forms.csv", index=False)
+    pd.concat(trials).to_csv(FINAL/"covariance_replicas.csv", index=False)
+    plot_covariance(forms[forms["sample"] == "common"])
+
+
+def plot_covariance(forms):
+    """Show the change from the nominal curve, using the same scale for GE and GM."""
+    fig, axes = plt.subplots(1, 3, figsize=(11, 3.5), sharex=True)
+    fig.subplots_adjust(left=.07, right=.98, top=.76, bottom=.18, wspace=.27)
+    base = forms[forms.share == 0].set_index("t_abs")
+    for ax, key, title in zip(axes, OBSERVABLES, (r"$G_E$", r"$G_M$", r"$\mu_p G_E/G_M$")):
+        ax.axhline(0, lw=.8, color=".35")
+        for kind, q, style in [("scan", .5, "--"), ("scan", 1., "-"), ("setting", 1., "-.")]:
+            curve = forms[(forms.grouping == kind) & (forms.share == q)].set_index("t_abs")
+            ax.plot(base.index, 100*(curve[key]/base[key]-1), style, label=f"{q:.0%} within {kind}")
+        ax.set(title=title, xlim=(0, 1), ylim=(-16, 20 if key != "ratio" else 40),
+               xlabel=r"$-t$ (GeV$^2$)")
+        ax.tick_params(direction="in", top=True, right=True)
+    axes[0].set_ylabel("Change from nominal fit (%)")
+    fig.legend(*axes[0].get_legend_handles_labels(), loc="upper center", ncol=3, frameon=False)
+    save(fig, "covariance.png", FINAL)
+
+
 def scan_intervals():
     """Repeat Step 59 at the fully shared endpoint, keeping the estimator fixed."""
     FINAL.mkdir(exist_ok=True)
@@ -6948,17 +7214,15 @@ def scan_intervals():
 def match_replicas(d):
     """Re-estimate the common normalizations for every simulated comparison."""
     noise, scales, _ = replica_noise(d, 200, 5801)
-    solver = grid_solver(d, FF_MODEL)
-    errors = error_model(d, .05)
-    t, we, wm, bh, width = d[["t", "bh_wE", "bh_wM", "bh_kelly", "norm_fraction"]].to_numpy().T
+    fit, _ = joint_profile(d)
+    bh, width = d[["bh_kelly", "norm_fraction"]].to_numpy().T
     draws = {}
     for q in (0, 1):
         fluctuation = scan_noise(d, noise, q)
         for key, signal in [("BH", bh), ("KM15", d.km15_ep.to_numpy())]:
             rows = []
             for y in scales*signal + fluctuation:
-                ge, gm = SHAPE_MODELS[FF_MODEL][0](t, *solver(y))
-                _, pulls, _ = profile_scales(y, we*ge**2+wm*gm**2, *errors)
+                _, (_, pulls, _) = fit(y)
                 rows.append(y/bh/(1+width*d.dataset.map(pulls).to_numpy()))
             if not np.isfinite(rows).all():
                 raise FitFailure("Matched comparisons")
@@ -7065,10 +7329,10 @@ def final_checks():
     ge, gm = SHAPE_MODELS[FF_MODEL][0](t, *p)
     prediction = we*ge**2 + wm*gm**2
     r, pulls, penalty = profile_scales(y, prediction, *error_model(d, .05))
-    np.testing.assert_allclose(r@r + penalty, 1187.47309, atol=.0001)
+    np.testing.assert_allclose(r@r + penalty, 1157.09242, atol=.0001)
     d["scan"] = scan_ids(d)
     d["case"] = d.bh_case_5pct.map({"A":"A", "mixed":"B", "B":"C"})
-    assert d.case.value_counts().to_dict() == {"A":302, "B":193, "C":681}
+    assert d.case.value_counts().to_dict() == {"A":302, "B":193, "C":657}
     d["hallB"] = d.dataset.isin(CLAS_DATA)
     d["f"] = we*d.GE_kelly**2/bh
     expected = d.f*(ge/d.GE_kelly)**2+(1-d.f)*(gm/d.GM_kelly)**2
@@ -7263,6 +7527,7 @@ def order_controls():
 
 
 def main():
+    global OUTPUT, FINAL, STABILITY_DIR
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--replicas", action="store_true", help="also run 200 paired Kelly replicas")
     parser.add_argument("--paired", action="store_true", help="compare Kelly and three fixed-curvature inputs with revised scales")
@@ -7301,6 +7566,10 @@ def main():
     parser.add_argument("--expanded-grid", action="store_true", help="324 input shapes and radii, seven candidate pairs")
     parser.add_argument("--order-controls", action="store_true", help="Kelly controls from P1 through fourth order")
     parser.add_argument("--stability", action="store_true", help="validate adaptive cuts with saved paired fits")
+    parser.add_argument("--prepare-release", action="store_true", help="prepare corrected Georges tables")
+    parser.add_argument("--covariance", action="store_true", help="refit with correlated systematic errors")
+    parser.add_argument("--hall-gain", action="store_true", help="calibrate the improvement from separate hall fits")
+    parser.add_argument("--gof", action="store_true", help="calibrate the global and experiment costs")
     parser.add_argument("--final-checks", action="store_true", help="test common support, slopes and charge reversal")
     parser.add_argument("--scan-intervals", action="store_true", help="calibrate both radii with shared scan errors")
     parser.add_argument("--setting-errors", action="store_true", help="test shared systematic errors within phi scans")
@@ -7325,7 +7594,7 @@ def main():
     parser.add_argument("--partons-table", type=Path, help="add an aligned PARTONS table to the fixed study")
     args = parser.parse_args()
     single = sum(map(bool, vars(args).values())) == 1
-    standalone = {"final_checks": final_checks, "scan_intervals": scan_intervals, "setting_errors": setting_errors,
+    standalone = {"prepare_release": prepare_release, "covariance": covariance_study, "hall_gain": hall_gain, "gof": goodness_of_fit, "final_checks": final_checks, "scan_intervals": scan_intervals, "setting_errors": setting_errors,
                   "coherent": coherent_study, "stability": stability_report, "stability_draws": stability_draws,
                   "expanded_grid": expanded_grid, "order_controls": order_controls,
                   "threshold_study": threshold_study, "freeze_draft": freeze_draft, "form_directions": form_directions,
@@ -7341,6 +7610,10 @@ def main():
         if vars(args)[key]:
             if not single:
                 parser.error("Run this study separately")
+            if key != "gk16_production":
+                OUTPUT = OUTPUT/"confirmed"
+                FINAL = OUTPUT/"combined"/"final_checks"
+                STABILITY_DIR = OUTPUT/"combined"/"stability"
             return run()
     if args.cff_stability and not args.cff_pilot:
         parser.error("--cff-stability requires --cff-pilot BASELINE_ZIP")

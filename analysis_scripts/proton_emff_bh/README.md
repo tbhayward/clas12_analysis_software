@@ -1,6 +1,34 @@
 # Proton EMFFs from Bethe–Heitler dominated electroproduction
 
-## Current analysis
+## Current manuscript results (Step 80)
+
+Use the **four-bin Georges release** under `output/confirmed/`. All material below the reproduction guide is a historical record. The archived five-bin tables and original numerical freeze are preserved. Running the original import alone does not produce the manuscript inputs.
+
+Start with the six original data.csv tables, combined/gk16_points.csv and combined/case_intervals.csv under output/. The last file supplies only a historical interval comparator. The source workbook is import/E12-06-114.xlsx. Work from this directory on a fresh copy. The numerical freeze refuses to overwrite an existing draft_v1. The two source model production runs do not need repeating.
+
+~~~sh
+python3 -B proton_emff.py --prepare-release
+python3 -B proton_emff.py --order-controls
+python3 -B proton_emff.py --expanded-grid
+python3 -B proton_emff.py --radius-calibration
+python3 -B proton_emff.py --scan-intervals
+python3 -B proton_emff.py --contamination-replicas
+python3 -B proton_emff.py --hall-replicas
+python3 -B proton_emff.py --form-directions
+python3 -B proton_emff.py --gof
+python3 -B proton_emff.py --hall-gain
+python3 -B proton_emff.py --covariance
+python3 -B proton_emff.py --coherent
+python3 -B proton_emff.py --threshold-study
+python3 -B proton_emff.py --final-checks
+python3 -B proton_emff.py --low-t-pilot alvarado_v9_tables.txt
+python3 -B proton_emff.py --freeze-draft
+python3 -B manuscript/template/figures/plot.py
+~~~
+
+The prospective low-transfer study alone needs the private Alvarado v9 table extraction. Use its local path in the command above. Keep this projection internal until cleared. The plot driver requires the separate manuscript checkout. Numerical tables for the draft are under output/confirmed/combined/, including final_checks/ and draft_v1/. The main reference extraction, stress tests and alternate estimator are distinguished in Step 80 of AUDIT.md.
+
+## Historical analysis
 
 Run `python3 proton_emff.py` here. Steps 1–6 cover the Jo 2015 audit, BH decomposition, cancellation and Moradi dipole benchmark. Step 7 adds Defurne 2015 and compares joint contours at the 5% net cut.
 
@@ -354,3 +382,15 @@ python3 -B proton_emff.py --scan-intervals
 The first uses the six original data.csv files and gk16_points.csv. It writes points.csv, matches.csv, lines.csv, slopes.csv, ladder.csv and scans.csv plus support.png, slopes.png and charge.png. The second uses the Step 59 radius_calibration.csv and earlier case_intervals.csv with the same inputs. It recalibrates the fully shared endpoint using eight local workers and writes intervals.csv. The archived manifest records the version at the end of Step 76. Neither command updates that record.
 
 In points.csv the three columns fit, KM15 and GK16 are ratios to Kelly BH. Y includes the fitted scale correction. The charge columns use positron over electron. In ladder.csv unsuffixed model columns are electric radii and the _M columns are magnetic radii in fm. Only the IP3/P-pole electric and IP2/CF2 magnetic entries of Full give the nominal radii.
+
+## Step 77 — Calibrating the common BH fit
+
+Run `python3 -B proton_emff.py --gof` using the six data.csv tables and output/combined/gk16_points.csv. The latter supplies the row mapping and KM15 inputs. No new PARTONS run is required. In output/combined/final_checks, gof.csv compares the observed contributions with each simulation mean, sample standard deviation, maximum and number at least as large as observed. gof_replicas.csv contains the paired minima with IDs 0–199. Each row is one joint fit, with the normalization penalty included in the corresponding experiment. Divide the total by 1172 for this selection only. See AUDIT.md for interpretation.
+
+## Step 78 — Common versus separate hall fits
+
+Run `python3 -B proton_emff.py --hall-gain` with the Step 77 inputs and output/combined/form_directions.csv from Step 65. In output/combined/final_checks, hall_gain.csv summarizes six IP2/CF2 ensembles. In hall_gain_replicas.csv, source=data and replica=-1 identify the three measured comparisons. The other 1200 rows contain all three minima per trial. T is the common minimum minus both hall minima. delta_S is Hall B minus Hall A in percentage points at −t = 0.50 GeV². Only IP2/CF2 has a calibrated comparison. No new model calculations are needed.
+
+## Step 79 — Covariance-dependent extractions
+
+Run `python3 -B proton_emff.py --covariance` with the Step 78 inputs. In output/combined/final_checks, covariance.csv reports the two radius estimates in fm, the IP2/CF2 hall comparison and the matched KM15 calibration. covariance_forms.csv contains the common and individual hall curves on the existing grid within each sample's transfer range. GM is physical and ratio is μp GE/GM. covariance.png compares the combined curves to the nominal fit. covariance_replicas.csv holds the three minima, improvement and signed ΔS for each simulation. The share column refers to the fraction of residual systematic variance. These are alternative estimators with no assigned radius intervals.
