@@ -1,6 +1,6 @@
 # Proton EMFFs from Bethe–Heitler dominated electroproduction
 
-## Current manuscript results (Step 80)
+## Current manuscript results (Step 81)
 
 Use the **four-bin Georges release** under `output/confirmed/`. All material below the reproduction guide is a historical record. The archived five-bin tables and original numerical freeze are preserved. Running the original import alone does not produce the manuscript inputs.
 
@@ -23,10 +23,13 @@ python3 -B proton_emff.py --threshold-study
 python3 -B proton_emff.py --final-checks
 python3 -B proton_emff.py --low-t-pilot alvarado_v9_tables.txt
 python3 -B proton_emff.py --freeze-draft
+python3 -B proton_emff.py --average-calibration
+python3 -B proton_emff.py --average-cuts
+python3 -B proton_emff.py --average-checks alvarado_v9_tables.txt
 python3 -B manuscript/template/figures/plot.py
 ~~~
 
-The prospective low-transfer study alone needs the private Alvarado v9 table extraction. Use its local path in the command above. Keep this projection internal until cleared. The plot driver requires the separate manuscript checkout. Numerical tables for the draft are under output/confirmed/combined/, including final_checks/ and draft_v1/. The main reference extraction, stress tests and alternate estimator are distinguished in Step 80 of AUDIT.md.
+The prospective low-transfer study alone needs the private Alvarado v9 table extraction. Use its local path in both commands above. Keep this projection internal until cleared. The plot driver requires the separate manuscript checkout. Numerical tables for the draft are under output/confirmed/combined/, including final_checks/ and draft_v1/. Step 81 of AUDIT.md supersedes the single electric fit in the Step 80 freeze. On a completed Step 80 checkout run just the final four commands. The new paired estimates, calibration and sensitivity checks are under output/confirmed/combined/average/. Use the original magnetic and finite-transfer results. The draft_v1 manifest and its code hash describe the earlier freeze.
 
 ## Historical analysis
 

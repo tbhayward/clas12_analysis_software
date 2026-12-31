@@ -1,4 +1,4 @@
-"""Steps 1–80. Proton EMFF benchmark with JLab 6 and 12 GeV era XUU.
+"""Steps 1–81. Proton EMFF benchmark with JLab 6 and 12 GeV era XUU.
 Run python3 proton_emff.py. See AUDIT.md for selections and uncertainty conventions.
 """
 
@@ -4705,7 +4705,7 @@ def summarize_scans(table):
     save(fig, "scan_replicas.png", "combined")
 
 
-def projected_stats(path):
+def projected_stats(path, folder):
     """Read Alvarado v9 supplemental tables from pdftotext -layout output."""
     def read(text, expected):
         rows = []
@@ -4750,7 +4750,7 @@ def projected_stats(path):
             stats.append(dict(sample=name, lower=edge, n=len(g), matched=g.tagged.count(),
                               no_proton_ratio=g.untagged.median(), tagged_ratio=g.tagged.median(),
                               med_stat=g.stat_frac.median(), mean_stat=g.stat_frac.mean()))
-    pd.DataFrame(stats).to_csv(OUTPUT/"combined"/"projected_stats.csv", index=False)
+    pd.DataFrame(stats).to_csv(folder/"projected_stats.csv", index=False)
     return low[low.selected].copy()
 
 
@@ -4774,10 +4774,13 @@ def pilot_centers(path):
     return extra.assign(stat_frac=.05)
 
 
-def low_t_pilot(path):
+def low_t_pilot(path, *, average=False):
     """Compare the original center design or the v9 statistics projection with the same old draws."""
+    folder = OUTPUT/"combined"
+    if average:
+        folder /= "average"
     centers = path.suffix == ".csv"
-    extra = pilot_centers(path) if centers else projected_stats(path)
+    extra = pilot_centers(path) if centers else projected_stats(path, folder)
     data, _, draws, _ = contamination_inputs()
     rng = np.random.default_rng(6401)
     fluctuations = rng.standard_normal((200, len(extra)))
@@ -4796,17 +4799,23 @@ def low_t_pilot(path):
         for ch, truth in zip("EM", KELLY_RADII):
             # Preserve prescription A above and the independent new normalization.
             solve = scale_problem(sample, ch, "pilot", replicas=True)
+            if average and ch == "E":
+                pair = electric_pair(sample)
             for source, signal in [("BH", extra.bh_kelly), ("KM15", extra.km15_ep)]:
                 targets = draws[source]
                 if width is not None:
                     targets = np.column_stack([targets, (1+width*scale)*signal.to_numpy()+noise])
-                for fit, _, _ in scale_fits(solve, targets, source):
-                    rows.append(dict(source=source, channel=ch, replica=fit["replica"], added=len(sample)-len(data),
-                                     scale=width, error_fm=fit["radius_fm"]-truth))
+                if average and ch == "E":
+                    radii = (pair(y).mean() for y in targets)
+                else:
+                    radii = (fit["radius_fm"] for fit, _, _ in scale_fits(solve, targets, source))
+                for k, radius in enumerate(radii):
+                    rows.append(dict(source=source, channel=ch, replica=k, added=len(sample)-len(data),
+                                     scale=width, error_fm=radius-truth))
                     if not centers:
                         rows[-1]["point_systematic"] = ptp
     filename = "low_t_pilot.csv" if centers else "projected_radii.csv"
-    pd.DataFrame(rows).to_csv(OUTPUT/"combined"/filename, index=False)
+    pd.DataFrame(rows).to_csv(folder/filename, index=False)
 
 
 def normalization_replicas():
@@ -6228,17 +6237,27 @@ def cut_values(params, grid):
     return np.concatenate((re[..., None], rm[..., None], forms), axis=-1)
 
 
-def threshold_fit(sample, allowance, targets, grid=PROFILE_GRID):
-    return cut_values(cut_parameters(sample, allowance, targets), grid)
+def threshold_fit(sample, allowance, targets, grid=PROFILE_GRID, *, average=False):
+    params = cut_parameters(sample, allowance, targets)
+    values = cut_values(params, grid)
+    if average:
+        # Keep a draw only if both electric fits pass. Average radii, never slopes.
+        partner = grid_solver(sample, E_PAIR[1], allowance)
+        other = np.array([partner(y)[0] for y in targets])
+        values[:, 0] = (values[:, 0]+np.sqrt(6*HBARC**2*other))/2
+    return values
 
 
 def observable_names(grid):
     return ["rE", "rM"]+[f"{k}_{t:g}" for k in ("GE", "GM", "R") for t in grid]
 
 
-def threshold_study():
+def threshold_study(average=False):
     """Change one assumption at a time. Draw before cutting to preserve shared errors."""
     folder = OUTPUT/"combined"
+    if average:
+        folder /= "average"
+        folder.mkdir(exist_ok=True)
     data = cut_sample()
     net = data.net_nonbh_frac.abs()
     nominal = net <= .05
@@ -6259,7 +6278,7 @@ def threshold_study():
     names = observable_names(PROFILE_GRID)
     rows = []
     with ProcessPoolExecutor(max_workers=5) as pool:
-        jobs = [pool.submit(threshold_fit, data[mask], allowance, targets[:, mask])
+        jobs = [pool.submit(threshold_fit, data[mask], allowance, targets[:, mask], average=average)
                 for _, mask, allowance in tests]
         results = [job.result() for job in jobs]
     for (label, mask, allowance), result in zip(tests, results):
@@ -6274,17 +6293,22 @@ def threshold_study():
                 x = result[block, j]
                 diff = x-baseline[block, j]
                 shift = x-result[1:201,j]
+                # A missing constituent invalidates the pair. Empty comparisons
+                # have no measured exceedance rate, even if the raw count is zero.
+                valid, paired, injected = [v[np.isfinite(v)] for v in (x, diff, shift)]
+                observed = abs(result[0,j]-baseline[0,j])
                 rows.append(dict(test=label, n=len(sample), gk_overlap=gk_overlap, source=kind, observable=name,
-                    data=result[0,j], valid=np.isfinite(x).sum(), mean=np.nanmean(x),
-                    sd=np.nanstd(x,ddof=1), paired_mean=np.nanmean(diff),
-                    paired_sd=np.nanstd(diff,ddof=1), paired_n=np.isfinite(diff).sum(),
-                    abs_ge=(abs(diff) >= abs(result[0,j]-baseline[0,j])).sum() if np.isfinite(result[0,j]) else np.nan,
-                    injection=np.nanmean(shift), injection_n=np.isfinite(shift).sum()))
+                    data=result[0,j], valid=len(valid), mean=valid.mean() if len(valid) else np.nan,
+                    sd=valid.std(ddof=1) if len(valid)>1 else np.nan,
+                    paired_mean=paired.mean() if len(paired) else np.nan,
+                    paired_sd=paired.std(ddof=1) if len(paired)>1 else np.nan, paired_n=len(paired),
+                    abs_ge=(abs(paired)>=observed).sum() if len(paired) and np.isfinite(observed) else np.nan,
+                    injection=injected.mean() if len(injected) else np.nan, injection_n=len(injected)))
     # Save paired radius curves so a flat segment can be tested as a whole.
     curves = np.array(results[:len(cuts)])[:, :, :2]
     np.savez_compressed(folder/"cut_radii.npz", cuts=cuts, curves=curves)
     plateau_check(cuts, curves)
-    small_radius_check(data[nominal], noise[:, nominal], scales[:, nominal])
+    small_radius_check(data[nominal], noise[:, nominal], scales[:, nominal], folder, average)
     table = pd.DataFrame(rows)
     table.to_csv(folder/"threshold_tests.csv", index=False)
     print(table.query("source=='BH' and observable in ['rE','rM']").pivot(
@@ -6303,7 +6327,7 @@ def km15_residual(data):
     return residual
 
 
-def small_radius_check(data, noise, scales):
+def small_radius_check(data, noise, scales, folder, average):
     """Keep the KM15 mask. Recompute interference as well as BH for each truth."""
     u = data.t_abs.to_numpy()
     residual = km15_residual(data)
@@ -6319,7 +6343,7 @@ def small_radius_check(data, noise, scales):
             targets = np.vstack([actual, signal*scales+noise])
             for cut in (4, 5):
                 keep = data.net_nonbh_frac.abs() <= cut/100
-                fit = threshold_fit(data[keep], .05, targets[:, keep], grid=np.array([.5]))
+                fit = threshold_fit(data[keep], .05, targets[:, keep], grid=np.array([.5]), average=average)
                 names = ["rE", "rM", "GE_0.5", "GM_0.5", "R_0.5"]
                 if e=="Kelly scaled":
                     ge0 = kelly_proton(-.5*(re/KELLY_RADII[0])**2)[0]
@@ -6332,7 +6356,7 @@ def small_radius_check(data, noise, scales):
                         observable=name, truth=truth, valid=np.isfinite(r).sum(), mean=np.nanmean(r),
                         sd=np.nanstd(r, ddof=1), mse=np.nanmean((r-truth)**2),
                         observed=fit[0,j], at_least_observed=(r>=fit[0,j]).sum()))
-    pd.DataFrame(rows).to_csv(OUTPUT/"combined"/"small_radius.csv", index=False)
+    pd.DataFrame(rows).to_csv(folder/"small_radius.csv", index=False)
 
 
 def plateau_check(cuts, curves):
@@ -7526,6 +7550,138 @@ def order_controls():
     print(scores.groupby("model")[["rE_bias_fm","rM_bias_fm"]].agg(["count", lambda x: np.sqrt((x*x).mean())]))
 
 
+# Step 81. Average the two electric radii on the same cross sections.
+# Magnetic and finite-transfer results continue to use the joint IP2/CF2 fit.
+E_PAIR = ("IP3/P-pole", "CF2/P-pole")
+
+
+def electric_pair(data):
+    solvers = [grid_solver(data, model) for model in E_PAIR]
+
+    def radii(y):
+        return np.sqrt(6*HBARC**2*np.array([solve(y)[0] for solve in solvers]))
+    return radii
+
+
+def average_errors(data, pair, shared, seed=WIDE_SEED):
+    """Generate all nine shapes on common noise IDs for one input radius pair."""
+    noise, scales, _ = replica_noise(data, 200, seed)
+    if shared:
+        noise = scan_noise(data, noise, 1., seed=7001 if seed == WIDE_SEED else 7002)
+    fit = electric_pair(data)
+    return np.array([[fit(y)-pair[0] for y in bh*scales+noise]
+                     for _, bh in envelope_targets(data, pairs=[pair])])
+
+
+def average_calibration():
+    """Invert signed errors in fm. Withhold the same noise IDs across all truths."""
+    folder = OUTPUT/"combined"/"average"
+    folder.mkdir(exist_ok=True)
+    data = selected(cut_sample())
+    central = electric_pair(data)(data.cross_section.to_numpy())
+    pairs = list(product(WIDE_RADII, repeat=2))
+    keys = pd.DataFrame([(*p,e,m) for p in pairs for e,m in product(SHAPE_LABELS,repeat=2)],
+                        columns=ENVELOPE_KEYS)
+    grid = np.ones(len(keys), bool)
+    scores, cells = [], []
+    for shared in (False, True):
+        with ProcessPoolExecutor(max_workers=6) as pool:
+            jobs = [pool.submit(average_errors, data, pair, shared) for pair in pairs]
+            signed = np.concatenate([job.result() for job in jobs])
+        if not np.isfinite(signed).all():
+            raise FitFailure("Incomplete electric pairs")
+        np.savez_compressed(folder/("scan.npz" if shared else "independent.npz"), errors=signed)
+        error = signed.mean(axis=2)
+
+        def learn(rows, cols):
+            return np.quantile(error[rows][:, cols], [.16, .84])
+
+        q16, q84 = learn(grid, slice(None))
+        for split in ("Grid", "Held shape"):
+            hits = np.zeros_like(error, dtype=bool)
+            for rows, cols, (lo, hi) in calibration_folds(keys, grid, split, grid, learn, None):
+                ix = np.ix_(rows, cols)
+                hits[ix] = (lo <= error[ix]) & (error[ix] <= hi)
+            scores.append(dict(shared=int(shared), split=split, IP3=central[0], CF2=central[1],
+                               radius=central.mean(), lower=central.mean()-q84, upper=central.mean()-q16,
+                               q16=q16, q84=q84, coverage=hits.mean(), rmse=np.sqrt(np.mean(error**2))))
+            cells.append(keys.assign(channel="E", shared=int(shared), split=split, coverage=hits.mean(1)))
+        pd.DataFrame(scores).to_csv(folder/"intervals.csv", index=False)
+        pd.concat(cells).to_csv(folder/"cells.csv", index=False)
+        print(scores[-1], flush=True)
+    check_average(data, folder)
+
+
+def check_average(data, folder):
+    """Independent draws near the observed radii. Also test the fixed optimized mix."""
+    rows = []
+    central = electric_pair(data)(data.cross_section.to_numpy())
+    for shared, name in enumerate(("independent", "scan")):
+        errors = np.load(folder/(name+".npz"))["errors"]
+        local = average_errors(data, (.900, .857), shared, seed=8101)
+        if not np.isfinite(local).all():
+            raise FitFailure("Incomplete local pairs")
+        for w in (.5, .46152101829195624):  # Step 80 minimum MSE on 324 inputs
+            weights = np.array([w, 1-w])
+            lo, hi = np.quantile(errors @ weights, [.16, .84])
+            hits = (lo <= local @ weights) & (local @ weights <= hi)
+            rows.append(dict(shared=shared, ip_weight=w, estimate=central @ weights,
+                             minus=hi, plus=-lo, coverage=hits.mean(), worst=hits.mean(1).min(),
+                             best=hits.mean(1).max(), mc_se=hits.mean(0).std(ddof=1)/np.sqrt(200)))
+    pd.DataFrame(rows).to_csv(folder/"local.csv", index=False)
+
+
+def average_checks(path):
+    """Repeat the data and injection tests for the electric pair, preserving Step 80."""
+    base = OUTPUT/"combined"
+    folder = base/"average"
+    folder.mkdir(exist_ok=True)
+    data, _, draws, _ = contamination_inputs()
+    y = data.cross_section.to_numpy()
+    fit = electric_pair(data)
+    rows = []
+
+    def record(label, results):
+        for k, (ip, cf) in enumerate(results):
+            rows.append(dict(test=label, replica=k, IP3=ip, CF2=cf, rE=(ip+cf)/2))
+
+    record("data", [fit(y)])
+    subset = data[data.dataset != "lee2026"]
+    record("without Lee", [electric_pair(subset)(subset.cross_section.to_numpy())])
+    for name, targets in draws.items():
+        record(name, map(fit, targets))
+
+    # Vary the covariance in the estimator. The second fit uses the same whitening.
+    cov = pd.read_csv(base/"final_checks/covariance.csv")
+    for row in cov.itertuples():
+        options = dict(share=row.share, across_t=row.grouping=="setting")
+        residual = form_residuals(data, .05, model=E_PAIR[1], **options)
+        seeds = [list(SHAPE_MODELS[E_PAIR[1]][2].values()), [4., 3., -.8/data.t_abs.max(), .5]]
+        bounds = ([0., 0., -1/data.t_abs.max(), 0.], np.inf)
+        fits = [least_squares(residual, seed, args=(y,), bounds=bounds, ftol=1e-12)
+                for seed in seeds]
+        best = min(fits, key=lambda f: f.cost)
+        if not best.success or best.active_mask.any():
+            raise FitFailure("Check the covariance CF2 solution")
+        record(f"{row.grouping} {row.share:g}", [(row.rE, slope_radii(*best.x[:2])[0])])
+
+    # The two frozen CFF scenarios use the identical selected rows and scale draws.
+    noise, scales, _ = replica_noise(data, 200, 5801)
+    models = pd.read_csv(base/"coherent/models.csv").query("truth=='small'").set_index("model")
+    weights = [interference_weights(data, rotated=k) for k in (False, True)]
+    ge = kelly_proton(data.t.to_numpy()*(.84087/KELLY_RADII[0])**2)[0]
+    terms = ep_components(data, weights, ge, data.GM_kelly.to_numpy())
+    for name in ("KM15", "rotation"):
+        phase = np.deg2rad(models.loc[name, "phase_min"])
+        signal = coherent_ep(terms, np.exp(1j*phase))
+        record("small "+name, map(fit, signal*scales+noise))
+
+    result = pd.DataFrame(rows)
+    result.to_csv(folder/"checks.csv", index=False)
+    print(result.groupby("test").rE.agg(["count","mean","std"]), flush=True)
+    low_t_pilot(path, average=True)
+
+
 def main():
     global OUTPUT, FINAL, STABILITY_DIR
     parser = ArgumentParser(description=__doc__)
@@ -7592,9 +7748,16 @@ def main():
     parser.add_argument("--lee-disagreement", action="store_true", help="score Lee using saved Step 52 predictions")
     parser.add_argument("--fixed-models", action="store_true", help="vary CFFs with fixed KM15 masks")
     parser.add_argument("--partons-table", type=Path, help="add an aligned PARTONS table to the fixed study")
+    parser.add_argument("--average-calibration", action="store_true", help="Step 81 paired electric intervals")
+    parser.add_argument("--average-cuts", action="store_true", help="Step 81 thresholds and small radius")
+    parser.add_argument("--average-checks", type=Path, help="Step 81 sensitivity tests and v9 projection")
     args = parser.parse_args()
     single = sum(map(bool, vars(args).values())) == 1
-    standalone = {"prepare_release": prepare_release, "covariance": covariance_study, "hall_gain": hall_gain, "gof": goodness_of_fit, "final_checks": final_checks, "scan_intervals": scan_intervals, "setting_errors": setting_errors,
+    standalone = {"average_checks": lambda: average_checks(args.average_checks),
+                  "average_cuts": lambda: threshold_study(average=True),
+                  "average_calibration": average_calibration, "prepare_release": prepare_release,
+                  "covariance": covariance_study, "hall_gain": hall_gain, "gof": goodness_of_fit,
+                  "final_checks": final_checks, "scan_intervals": scan_intervals, "setting_errors": setting_errors,
                   "coherent": coherent_study, "stability": stability_report, "stability_draws": stability_draws,
                   "expanded_grid": expanded_grid, "order_controls": order_controls,
                   "threshold_study": threshold_study, "freeze_draft": freeze_draft, "form_directions": form_directions,
