@@ -1,5 +1,87 @@
 # Proton EMFFs from Bethe–Heitler dominated electroproduction
 
+## Stage 6 (Step 88) · Revised paper
+
+The manuscript checkout is separate. Start with [the paper](manuscript/template/main.tex), [the internal companion](manuscript/template/companion.tex) and [Step 88](AUDIT.md#step-88--stage-6-manuscript-and-figure-checks). Use the journal Defurne release, four-bin Georges sample and fixed KM15 selection. The four cases are BH and fixed-CFF KM15, each with 1011 measurements excluding Saylor and 1153 including the 142 retained at −t ≥ 0.343 GeV².
+
+Run `python3 -B manuscript/template/figures/plot.py` to render the five PNGs from the stored inputs. The plot script is in the manuscript checkout. Stage 6 makes no changes to the analysis program or numerical tables. For a complete recalculation follow Stages 1–2, 3, 4, 5 and the Stage 5 follow-up in that order. The older manifests for Steps 84–86 include the script at the time of each run. Only the script hash differs from the version at Step 87. Historical status statements below apply to the indicated step.
+
+## Stage 5 follow-up (Step 87)
+
+Run `python3 -B proton_emff.py --split-checks` after Step 86. This reads the earlier training, test and stress archives and writes about 405 MiB to `output/checks87/` with up to eight local workers. Verify with `shasum -a 256 -c output/checks87/inputs.sha256`. The manifest includes the script version and all twelve input archives. Retain the original archives when reproducing the recorded values. The updated solver checks an additional magnetic branch. See [Step 87](AUDIT.md#step-87--alternative-divisions-of-the-experiments-and-a-wider-shape-test) for its effect.
+
+| In output/checks87 | Purpose |
+|---|---|
+| partitions.png, partitions.csv, split_trials.csv.gz | Every unique division of complete experiments and three separate comparisons with Jo omitted. Filter parent = full for ranks. Draw −1 is data. max95 is the 95th percentile of the largest gain per full-sample draw, max_ge counts maxima at least as large as the observed gain. |
+| energy.csv | Literal beam-energy division at 6 GeV with one Georges scale across both groups. Draw −1 is data. |
+| shapes.png, shape_bounds.csv | Fitted IP2/CF2 curves compared with the original and widened shapes at their own slopes. Magnetic entries are divided by μp. |
+| hall_shapes.csv | For each grid and sample draw −1 here means **noiseless simulation**. The 200 fluctuated draws use the cell with largest noiseless gain. Cell is the zero-based row of grid.csv. Extra = 0 uses the original shapes, 0.25 the wider ones. |
+| grid.csv, *_train.npz, *_test.npz | Same 576 cell labels and noise IDs as Step 86. The extra coefficient multiplies (−t)² in the deformation of the outer functions. |
+| radii.csv, radius_cells.csv.gz, scores.csv, numerics.csv.gz, bands.csv, pointwise_all.csv | Use Step 86 conventions on the wider grid. “Original on wider” trains on Step 86 and tests on Step 87. “Wider on original” reverses them. The stress rows reuse Step 86 test inputs with new intervals. No profile or shared-noise refits are implied. |
+
+## Review Stage 5 (Step 86)
+
+Run `python3 -B proton_emff.py --calibrate-review` from this directory after Stages 1–4. The calculation uses up to eight local workers. It reads the journal inputs, the fixed KM15 membership, the existing PARTONS results and the Stage 4 data fit checks. It regenerates about 610 MiB under `output/calibration86/`. Earlier review outputs and Overleaf are separate. Check dependencies with `shasum -a 256 -c output/calibration86/inputs.sha256`.
+
+Start with [Step 86](AUDIT.md#step-86--independent-calibration-and-the-hall-b-subset) for the assumptions and interpretation. The first part of each case name indicates whether the Saylor sample was omitted or restricted to −t ≥ 0.343 GeV². BH uses h = 0.05. KM15 uses h = 0 with fixed CFFs. Both use the same KM15 selection. Each case has its own calibration.
+
+| In output/calibration86 | Contents |
+|---|---|
+| nearby.csv, nearby_rows.csv, nearby_gaps.csv.gz, nearby_trials.csv | Hall B subsets, common and individual hall costs, unique rows, absolute gaps for candidate links and paired draws. Draw −1 is data. |
+| radii.csv, radius_cells.csv.gz | Estimates and marginal quantiles, fresh and withheld-shape coverage, shared scan tests, stress results by truth. Use method fresh for the nominal conditional intervals. |
+| scores.csv, numerics.csv.gz | Seven families and the charge mean. Grid scores average squared errors before taking a square root. The paired reference is the mean for rE and IP2/CF2 elsewhere. Suffix 71_90 denotes 0.71–0.90 GeV². Diagnostics count boundary and fallback solutions. |
+| bands.csv, pointwise_all.csv, forms.png, coverage.png | Empirical pointwise intervals, fraction covering all 81 transfers, elastic comparisons and coverage by input. |
+| measured_profiles.csv, contours.csv, profile_coverage.csv, profile_cells.csv.gz | Direct profile limits on data and actual inclusion at six transfers on independent draws. |
+| covariance.csv, counterexample.csv, curve_check.csv | Changing weights on data, the slope illustration and finite-interval checks. |
+| grid.csv, stress_inputs.csv, *.npz | Truth order and unrounded fits. Archives index truth, family (models), noise ID, then up to five shape coefficients, objective, local magnetic error for IP2/CF2 and solver retry flag. changed records alternate minima. Profile archives index truth, transfer (grid), GE/GM/ratio/joint, noise ID. |
+
+The charge interval inverts signed errors in fm. Magnetic errors are divided by their local uncertainty before inversion. In radius_cells, bias_units follows these conventions. The stress rows in scores give physical biases in fm. For held shape and shared calibrated, coverage uses withheld data while the displayed endpoints use the complete corresponding training sample. Counts of replicas are shared across truths. They cannot be added to estimate Monte Carlo precision.
+
+## Review Stage 4 (Step 85)
+
+Use the journal inputs and saved Stage 3 tables. From this directory run
+
+`python3 -B proton_emff.py --paired-review`
+
+This separate command uses up to five local workers. The earlier `--paired` study is unchanged. See output/paired85/inputs.sha256 for dependencies. Run `shasum -a 256 -c output/paired85/inputs.sha256` to check them against the version used. No additional GK16 production or manuscript changes are needed.
+
+Start with [the Stage 4 record](AUDIT.md) and output/paired85/decision.csv. “Restricted” includes 142 Saylor measurements above or at 0.343 GeV². “Without” omits Saylor. Both samples use the same 5% KM15 selection. The twelve rows cross the two samples with BH, full KM15 or full GK16 predictions and h = 0 or 0.05. The null columns use each row’s fitted common form factors. None of the spreads in this directory is a final uncertainty on a radius.
+
+| File in output/paired85/ | Contents |
+|---|---|
+| direction.png, thresholds.png, reduced.png | Hall improvement and signed separation, paired changes from 5%, individual cross sections divided by Kelly BH |
+| parent.csv, axes.csv | Original row IDs in noise order and the fixed electric and magnetic projection weights |
+| trials.csv.gz, panels.csv, checks.csv | Common and separate fits per draw, distributions including individual experiment costs and pulls, failures and boundary counts |
+| omission.csv, reaction_changes.csv | Within-draw differences, restricted minus without and full reaction minus BH respectively |
+| links.csv, match_trials.csv.gz, matches.csv, reduced.csv | Actual nominal links, raw and corrected differences, tolerance and scan checks, measured and predicted ratios |
+| local_trials.csv.gz, bands.csv | Independent local fits, full-range projections and their paired differences |
+| cut_trials.csv.gz, cuts.csv, cut_changes.csv | Threshold series, distributions at each cut and paired increments or spans |
+
+The column fit specifies the prediction used in the minimization. Truth specifies the simulated input. Data have replica −1. The exact templates in the match table use −2. Compare equal nonnegative replica IDs before summarizing. In summary tables, valid and attempted are the denominators, ge counts values at least as large as observed, abs_ge compares magnitudes, and signed_ge uses the tail in the observed direction. Low and high mark the 2.5th and 97.5th percentiles. A missing value can mark an inapplicable test. See Step 85 for the four rejected tight-cut IP3 fits on draw 74 and the nonpositive normalization check. The fitted_KM15 label in BH trials reuses the fitted KM15 input on that sample to test the reaction change. These counts describe the stated simulations only.
+
+## Review Stage 3 (Step 84)
+
+Use the journal Defurne inputs for new work. The reference for the unedited draft remains Step 81. Run from this directory after Stages 1–2 with the previously validated GK16 CFF export in output/combined/gk16_cffs.csv. No new production is needed.
+
+`python3 -B proton_emff.py --reaction`
+
+The command reads output/review82/journal_rows.csv, the GK16 export, output/confirmed/saylor2018/data.csv, the Hall A workbook and HEPData archive, and import/elastic_checks.csv. It regenerates output/reaction84/ including a hash manifest. The 200-draw omission pilot uses up to three local workers. The Saylor subset study can take several minutes. No changes to output/confirmed/, output/review82/ or the manuscript are required.
+
+- Start with fixed.csv and fixed.png. Each column of the figure keeps the same KM15 selection. The labels restricted and without mean 142 and zero Saylor rows. The journal inputs give 1,153 and 1,011 selected measurements. See AUDIT.md Step 84 for definitions, interpretation, numerical checks and the duplicate Saylor line outside this cut.
+- For each main fit, parameters.csv and scales.csv give the coefficients, contributions and scale pulls. curves.csv contains physical GE and GM and R = μp GE/GM. polarization.csv gives the separate EP costs of the eight external central ratios. lee.csv compares the published, free and omitted scale cases.
+- The Saylor tables give all bin subsets (saylor_bins), both transfer orders at matching counts (saylor_ranked), random permutations (saylor_random) and the middle-bin check (saylor_window). duplicate.csv isolates counting the repeated line twice. Use pilot_rmse.csv for the compact fit-family comparison and pilot_mse.csv for the individual known-input tests.
+- membership.csv joins to journal_rows.csv by the original zero-based row index. composition.csv, common_t.csv, harmonics.csv and selections.csv summarize the masks and the charge comparison. feedback.csv and feedback_rows.csv track two changes of elastic input. weights.csv and thresholds.csv separate error weights from selection. phase.csv and helicity.csv give the amplitude and signed cross-section diagnostics.
+- Stage 3 provides central values and sensitivity tests. Calibrate the hall differences and both samples’ intervals before revising the draft.
+
+## Review Stages 1–2 (Steps 82–83)
+
+Run `python3 -B proton_emff.py --review-stages` from this directory with the original tables and the four-bin release in place. To reconstruct that release on a fresh copy, first run `--prepare-release` as described below. The review command reads the same inputs, import/Defurne2017-hepdata-v1.csv.tar.gz and import/elastic_checks.csv. It writes exclusively to output/review82/. No PARTONS or manuscript checkout is needed. The existing --gof calibration is a separate check on the frozen sample.
+
+- Start with counts.csv, source_tests.csv and the two PNGs. See AUDIT.md Steps 82–83 for citations, units, definitions and limitations.
+- Each filename prefix distinguishes frozen (1,152) from journal (1,153). The latter uses the published Defurne (2017) release and symmetrized Defurne (2015) point errors. Full includes the 142 restricted Saylor rows. The comparison drops the experiment entirely. The figures show the candidate journal version.
+- The rows tables give eligible measurements and signed components. Use case A, B or C for the 5% selection. The fits tables give one row per comparison. Curves stop at each subset’s endpoints. Parameters and scales include fit details and contributions. Elastic, endpoints, profiles and profile_costs contain external checks and pointwise profile widths. No external measurement enters the primary fit.
+- Reproduction checks use inputs.sha256, controls.csv, saylor.csv and defurne_changes.csv. Both review releases have uncalibrated diagnostic profiles. Keep Step 81 as the manuscript reference pending further decisions.
+
 ## Current manuscript results (Step 81)
 
 Use the **four-bin Georges release** under `output/confirmed/`. All material below the reproduction guide is a historical record. The archived five-bin tables and original numerical freeze are preserved. Running the original import alone does not produce the manuscript inputs.
